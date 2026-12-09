@@ -90,6 +90,7 @@ pub struct App {
     host_chat_input: String,
     viewer_chat: Vec<(String, String)>,
     viewer_chat_input: String,
+    renaming_recent: Option<(usize, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +112,10 @@ pub enum Msg {
     IdInput(String),
     Connect,
     ConnectRecent(usize),
+    ToggleFavorite(usize),
+    StartRename(usize),
+    RenameInput(String),
+    SaveRename,
     RemoveRecent(usize),
     Disconnect,
     SetLang(Lang),
@@ -212,6 +217,7 @@ impl App {
                 host_chat_input: String::new(),
                 viewer_chat: Vec::new(),
                 viewer_chat_input: String::new(),
+                renaming_recent: None,
             },
             Task::none(),
         )
@@ -346,7 +352,28 @@ impl App {
                     self.connect(&r.id);
                 }
             }
+            Msg::ToggleFavorite(i) => {
+                self.renaming_recent = None;
+                self.cfg.toggle_favorite(i);
+            }
+            Msg::StartRename(i) => {
+                if let Some(r) = self.cfg.recent.get(i) {
+                    let cur = if r.name == r.id { String::new() } else { r.name.clone() };
+                    self.renaming_recent = Some((i, cur));
+                }
+            }
+            Msg::RenameInput(s) => {
+                if let Some((_, cur)) = self.renaming_recent.as_mut() {
+                    *cur = s;
+                }
+            }
+            Msg::SaveRename => {
+                if let Some((i, alias)) = self.renaming_recent.take() {
+                    self.cfg.rename_recent(i, alias);
+                }
+            }
             Msg::RemoveRecent(i) => {
+                self.renaming_recent = None;
                 if i < self.cfg.recent.len() {
                     self.cfg.recent.remove(i);
                     self.cfg.save();

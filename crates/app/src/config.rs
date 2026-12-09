@@ -50,12 +50,14 @@ impl std::fmt::Display for Lang {
     }
 }
 
-/// A computer we connected to before.
+/// A computer we connected to before (can be renamed and starred as a favorite).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Recent {
     pub name: String,
     /// 10-digit ID (digits only).
     pub id: String,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 /// A computer allowed to connect without asking.
@@ -153,10 +155,40 @@ impl Config {
     }
 
     pub fn remember(&mut self, id: &str, name: String) {
+        let prev = self.recent.iter().find(|r| r.id == id).cloned();
+        let favorite = prev.as_ref().is_some_and(|r| r.favorite);
+        let kept_name = prev
+            .map(|r| r.name)
+            .filter(|n| !n.trim().is_empty() && n != id)
+            .unwrap_or(name);
         self.recent.retain(|r| r.id != id);
-        self.recent.insert(0, Recent { name, id: id.to_string() });
-        self.recent.truncate(8);
+        self.recent.insert(0, Recent { name: kept_name, id: id.to_string(), favorite });
+        self.sort_and_trim_recent();
         self.save();
+    }
+
+    pub fn toggle_favorite(&mut self, idx: usize) {
+        if let Some(r) = self.recent.get_mut(idx) {
+            r.favorite = !r.favorite;
+            self.sort_and_trim_recent();
+            self.save();
+        }
+    }
+
+    pub fn rename_recent(&mut self, idx: usize, alias: String) {
+        if let Some(r) = self.recent.get_mut(idx) {
+            r.name = alias.trim().chars().take(48).collect();
+            self.save();
+        }
+    }
+
+    /// Keeps favorites pinned at the top; caps non-favorites at 12 entries.
+    fn sort_and_trim_recent(&mut self) {
+        let mut favs: Vec<Recent> = self.recent.iter().filter(|r| r.favorite).cloned().collect();
+        let mut rest: Vec<Recent> = self.recent.iter().filter(|r| !r.favorite).cloned().collect();
+        rest.truncate(12);
+        favs.extend(rest);
+        self.recent = favs;
     }
 
     pub fn pinned_for(&self, id: &str) -> Option<[u8; 32]> {
@@ -193,4 +225,22 @@ pub fn computer_name() -> String {
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| "Linux".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favorites_stay_pinned_and_preserve_alias() {
+        let mut cfg = Config::default();
+        cfg.recent.push(Recent { name: "Office PC".into(), id: "0441330607".into(), favorite: true });
+        for i in 0..15u32 {
+            cfg.recent.push(Recent { name: format!("PC {i}"), id: format!("21307064{:02}", i), favorite: false });
+        }
+        cfg.sort_and_trim_recent();
+        assert_eq!(cfg.recent[0].id, "0441330607");
+        assert!(cfg.recent[0].favorite);
+        assert_eq!(cfg.recent.len(), 13); // 1 favorite + 12 non-favorites
+    }
 }

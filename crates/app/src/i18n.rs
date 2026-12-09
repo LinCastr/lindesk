@@ -120,8 +120,13 @@ impl Tx {
     pub fn sess_connecting(self) -> (&'static str, &'static str) { (self.p("Conectando…", "Connecting…"), self.p("Procurando o outro computador.", "Looking for the other computer.")) }
     pub fn sess_waiting(self, code: &str) -> (&'static str, String) { (self.p("Aguardando aprovação", "Waiting for approval"), match self.0 { Lang::Pt => format!("A outra pessoa precisa aceitar. Código de verificação: {code}"), Lang::En => format!("The other person must accept. Verification code: {code}") }) }
     pub fn sess_connected(self, fps: u32, ms: f32) -> (&'static str, String) { (self.p("Conectado", "Connected"), match self.0 { Lang::Pt => format!("{fps} fps · {ms:.0} ms de latência. F11 alterna tela cheia no visualizador."), Lang::En => format!("{fps} fps · {ms:.0} ms round trip. Press F11 in the viewer for full screen.") }) }
-    pub fn recent_title(self) -> &'static str { self.p("Computadores recentes", "Recent computers") }
+    pub fn recent_title(self) -> &'static str { self.p("Computadores salvos e recentes", "Saved & recent computers") }
     pub fn recent_empty(self) -> &'static str { self.p("Os computadores aos quais você se conectar aparecem aqui.", "Computers you connect to show up here for one-click access.") }
+    pub fn favorite(self) -> &'static str { self.p("Favoritar", "Favorite") }
+    pub fn unfavorite(self) -> &'static str { self.p("Desfavoritar", "Unfavorite") }
+    pub fn rename(self) -> &'static str { self.p("Renomear", "Rename") }
+    pub fn alias_placeholder(self) -> &'static str { self.p("Apelido (ex: PC do escritório)", "Alias (e.g. Office PC)") }
+    pub fn save(self) -> &'static str { self.p("Salvar", "Save") }
     pub fn remove(self) -> &'static str { self.p("Remover", "Remove") }
     pub fn bad_id(self) -> &'static str { self.p("ID inválido: digite os 10 dígitos.", "Invalid ID: type the 10 digits.") }
     pub fn viewer_failed(self, how: &str) -> String { match self.0 { Lang::Pt => format!("O visualizador falhou ({how}). Detalhes: ~/.config/lindesk/logs/view.log"), Lang::En => format!("The viewer failed ({how}). Details: ~/.config/lindesk/logs/view.log") } }

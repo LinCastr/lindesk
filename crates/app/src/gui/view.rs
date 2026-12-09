@@ -351,13 +351,43 @@ impl App {
             recents = recents.push(hint(x.recent_empty()));
         }
         for (i, r) in self.cfg.recent.iter().enumerate() {
-            let line = row![
-                text(id::pretty(&r.id)).size(16).font(t::MONO).width(Length::Fill),
-                btn(x.connect(), idle.then_some(Msg::ConnectRecent(i)), t::secondary),
-                button(text(x.remove()).size(13)).style(t::link).on_press(Msg::RemoveRecent(i)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
+            let line = if let Some((_, draft)) = self.renaming_recent.as_ref().filter(|(idx, _)| *idx == i) {
+                row![
+                    text_input(x.alias_placeholder(), draft)
+                        .on_input(Msg::RenameInput)
+                        .on_submit(Msg::SaveRename)
+                        .padding([6, 10])
+                        .size(14)
+                        .style(t::field),
+                    btn(x.save(), Some(Msg::SaveRename), t::primary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+            } else {
+                let has_alias = !r.name.trim().is_empty() && r.name != r.id;
+                let label: Element<'_, Msg> = if has_alias {
+                    column![
+                        text(&r.name).size(15).font(t::SEMIBOLD),
+                        text(id::pretty(&r.id)).size(13).font(t::MONO).color(t::MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill)
+                    .into()
+                } else {
+                    text(id::pretty(&r.id)).size(16).font(t::MONO).width(Length::Fill).into()
+                };
+                let fav_label = if r.favorite { x.unfavorite() } else { x.favorite() };
+                row![
+                    dot(if r.favorite { t::ACCENT } else { t::MUTED }),
+                    label,
+                    btn(x.connect(), idle.then_some(Msg::ConnectRecent(i)), t::secondary),
+                    button(text(fav_label).size(13)).style(t::link).on_press(Msg::ToggleFavorite(i)),
+                    button(text(x.rename()).size(13)).style(t::link).on_press(Msg::StartRename(i)),
+                    button(text(x.remove()).size(13)).style(t::link).on_press(Msg::RemoveRecent(i)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+            };
             recents = recents.push(container(line).padding([10, 14]).width(Length::Fill).style(t::code_box));
         }
 

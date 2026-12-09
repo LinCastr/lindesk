@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::sync::mpsc::Receiver;
 
+use lindesk_proto::clipboard::{self, ClipboardReassembler};
 use lindesk_proto::events::{HostCommand, HostEvent};
 use lindesk_proto::session::{fingerprint, key_hex};
 use lindesk_proto::{Identity, Msg, VERSION};
@@ -41,6 +42,7 @@ pub struct Options {
     pub bitrate: u32,
     pub cursor: bool,
     pub input: bool,
+    pub clipboard: bool,
 }
 
 const PENDING_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,7 +52,7 @@ enum State {
     Idle,
     /// Waiting for the owner's answer.
     Pending { name: String, since: Instant, last_ping: Instant },
-    Active,
+    Active { allow_input: bool, allow_clipboard: bool },
 }
 
 /// Runs the host until `stop` is set. Blocks.
@@ -93,6 +95,10 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut state = State::Idle;
     let mut buf = vec![0u8; lindesk_proto::MAX_DATAGRAM];
     let mut last_stats = Instant::now();
+    let mut last_clip_poll = Instant::now();
+    let mut clip_rx = ClipboardReassembler::default();
+    let mut clip_last = String::new();
+    let mut clip_seq = 0u32;
     let mut kbps = opts.bitrate;
     let mut calm = 0u32;
 
@@ -118,7 +124,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
         // Answers from the window (accept / reject / forget a computer).
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
-                HostCommand::Accept { trust } => {
+                HostCommand::Accept { trust, allow_input, allow_clipboard } => {
                     if let State::Pending { name, .. } = &state {
                         let name = name.clone();
                         if let Some(key) = net.remote_static() {
@@ -127,7 +133,13 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                                 emit(HostEvent::Trusted { key: key_hex(&key), name: name.clone() });
                             }
                             activate(&net, &streamer, &emit, name.clone(), &key);
-                            state = State::Active;
+                            clip_rx = ClipboardReassembler::default();
+                            let eff_clip = opts.clipboard && allow_clipboard;
+                            clip_last = if eff_clip { clipboard::read_text().unwrap_or_default() } else { String::new() };
+                            state = State::Active {
+                                allow_input: opts.input && allow_input,
+                                allow_clipboard: eff_clip,
+                            };
                         }
                     }
                 }
@@ -140,7 +152,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     }
                 }
                 HostCommand::Disconnect => {
-                    if matches!(state, State::Active) {
+                    if matches!(state, State::Active { .. }) {
                         hang_up(&mut state, injector.as_mut(), "disconnected by host", true);
                     }
                 }
@@ -181,7 +193,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     let name = if name.trim().is_empty() { from.ip().to_string() } else { name };
                     if opts.accept_all || trusted.contains(&key) {
                         activate(&net, &streamer, &emit, name.clone(), &key);
-                        state = State::Active;
+                        clip_rx = ClipboardReassembler::default();
+                        clip_last = if opts.clipboard { clipboard::read_text().unwrap_or_default() } else { String::new() };
+                        state = State::Active { allow_input: opts.input, allow_clipboard: opts.clipboard };
                     } else {
                         emit(HostEvent::ConnectRequest {
                             name: name.clone(),
@@ -195,9 +209,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     }
                 }
                 (State::Pending { .. }, Msg::Hello { .. }) => net.send(&Msg::Status(0)),
-                (State::Active, Msg::Hello { .. }) => net.send(&Msg::Status(1)),
-                (State::Active, Msg::RequestKeyframe) => streamer.force_keyframe(),
-                (State::Active, Msg::Stats { frames_ok, frames_lost }) => {
+                (State::Active { .. }, Msg::Hello { .. }) => net.send(&Msg::Status(1)),
+                (State::Active { .. }, Msg::RequestKeyframe) => streamer.force_keyframe(),
+                (State::Active { .. }, Msg::Stats { frames_ok, frames_lost }) => {
                     // AIMD: cut hard on loss, creep back up when clean.
                     if frames_lost > 0 {
                         kbps = (kbps * 7 / 10).max(MIN_KBPS);
@@ -219,10 +233,18 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         }
                     }
                 }
-                // Input only ever reaches the system from an approved client.
-                (State::Active, Msg::Input { seq, ev }) => {
+                // Input only ever reaches the system from an approved client with input permission.
+                (State::Active { allow_input: true, .. }, Msg::Input { seq, ev }) => {
                     if let Some(inj) = injector.as_mut() {
                         inj.apply(seq, ev);
+                    }
+                }
+                (State::Active { allow_clipboard: true, .. }, Msg::Clipboard { seq, part, total, data }) => {
+                    if let Some(text) = clip_rx.push(seq, part, total, data) {
+                        if text != clip_last {
+                            clip_last = text.clone();
+                            clipboard::write_text(&text);
+                        }
                     }
                 }
                 _ => {}
@@ -241,17 +263,32 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     net.send(&Msg::Status(0));
                 }
             }
-            State::Active => {
+            State::Active { allow_clipboard, .. } => {
+                let sync_clip = *allow_clipboard;
                 if net.idle() > SESSION_TIMEOUT {
                     hang_up(&mut state, injector.as_mut(), "timed out", false);
                     kbps = opts.bitrate;
-                } else if last_stats.elapsed() >= Duration::from_secs(1) {
-                    last_stats = Instant::now();
-                    emit(HostEvent::Stats {
-                        fps: net.frames_sent.swap(0, Ordering::Relaxed),
-                        kbps,
-                        fec_permille: net.fec_permille.load(Ordering::Relaxed),
-                    });
+                } else {
+                    if sync_clip && last_clip_poll.elapsed() >= Duration::from_millis(600) {
+                        last_clip_poll = Instant::now();
+                        if let Some(text) = clipboard::read_text() {
+                            if text != clip_last {
+                                clip_last = text.clone();
+                                clip_seq = clip_seq.wrapping_add(1);
+                                let chunks = clipboard::fragment(clip_seq, &text);
+                                net.send_all(&chunks);
+                                net.send_all(&chunks);
+                            }
+                        }
+                    }
+                    if last_stats.elapsed() >= Duration::from_secs(1) {
+                        last_stats = Instant::now();
+                        emit(HostEvent::Stats {
+                            fps: net.frames_sent.swap(0, Ordering::Relaxed),
+                            kbps,
+                            fec_permille: net.fec_permille.load(Ordering::Relaxed),
+                        });
+                    }
                 }
             }
             State::Idle => {

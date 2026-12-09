@@ -137,12 +137,26 @@ impl App {
         let mut out: Element<'_, Msg> = row![self.sidebar(x), main].into();
 
         if let Some(req) = &self.request {
+            let mut perms = Column::new().spacing(8);
+            if self.cfg.allow_control {
+                perms = perms.push(
+                    row![text(x.req_perm_input()).size(14).width(Length::Fill), switch(req.allow_input, Msg::ReqInput)]
+                        .align_y(Alignment::Center),
+                );
+            }
+            if self.cfg.allow_clipboard {
+                perms = perms.push(
+                    row![text(x.req_perm_clipboard()).size(14).width(Length::Fill), switch(req.allow_clipboard, Msg::ReqClipboard)]
+                        .align_y(Alignment::Center),
+                );
+            }
             let panel = card(
                 column![
                     text(x.req_title(&req.name)).size(22).font(t::BOLD),
-                    text(x.req_body(self.cfg.allow_control)).size(14),
+                    text(x.req_body(req.allow_input)).size(14),
                     container(text(x.req_code(&req.verification)).size(18).font(t::MONO)).padding([10, 14]).width(Length::Fill).style(t::code_box),
                     hint(x.req_code_hint()),
+                    perms,
                     row![
                         btn(x.accept(), Some(Msg::Accept(false)), t::primary),
                         btn(x.always_allow(), Some(Msg::Accept(true)), t::secondary),
@@ -381,6 +395,7 @@ impl App {
                 card_title(x.set_sharing()),
                 setting_row(x.quality().0, x.quality().1, quality),
                 setting_row(x.allow_control().0, x.allow_control().1, switch(self.cfg.allow_control, Msg::Control)),
+                setting_row(x.allow_clipboard().0, x.allow_clipboard().1, switch(self.cfg.allow_clipboard, Msg::Clipboard)),
                 setting_row(x.show_cursor().0, x.show_cursor().1, switch(self.cfg.cursor, Msg::Cursor)),
                 setting_row(x.port().0, x.port().1, port),
                 setting_row(x.remembered_screen().0, x.remembered_screen().1, btn(x.forget(), Some(Msg::ForgetScreen), t::secondary)),

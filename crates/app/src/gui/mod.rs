@@ -46,6 +46,8 @@ pub enum ViewerState {
 pub struct Request {
     pub name: String,
     pub verification: String,
+    pub allow_input: bool,
+    pub allow_clipboard: bool,
 }
 
 pub enum UpdateState {
@@ -98,6 +100,8 @@ pub enum Msg {
     DetectPublic,
     Accept(bool),
     Reject,
+    ReqInput(bool),
+    ReqClipboard(bool),
     IdInput(String),
     Connect,
     ConnectRecent(usize),
@@ -110,6 +114,7 @@ pub enum Msg {
     PortInput(String),
     Cursor(bool),
     Control(bool),
+    Clipboard(bool),
     Fullscreen(bool),
     AutoUpdate(bool),
     CheckUpdate,
@@ -278,9 +283,13 @@ impl App {
                 });
             }
             Msg::Accept(trust) => {
-                if self.request.take().is_some() {
+                if let Some(req) = self.request.take() {
                     if let Some(h) = self.host_child.as_mut() {
-                        h.command(&HostCommand::Accept { trust });
+                        h.command(&HostCommand::Accept {
+                            trust,
+                            allow_input: req.allow_input,
+                            allow_clipboard: req.allow_clipboard,
+                        });
                     }
                 }
             }
@@ -289,6 +298,16 @@ impl App {
                     if let Some(h) = self.host_child.as_mut() {
                         h.command(&HostCommand::Reject);
                     }
+                }
+            }
+            Msg::ReqInput(v) => {
+                if let Some(req) = self.request.as_mut() {
+                    req.allow_input = v;
+                }
+            }
+            Msg::ReqClipboard(v) => {
+                if let Some(req) = self.request.as_mut() {
+                    req.allow_clipboard = v;
                 }
             }
             Msg::IdInput(s) => {
@@ -347,6 +366,10 @@ impl App {
             }
             Msg::Control(v) => {
                 self.cfg.allow_control = v;
+                self.cfg.save();
+            }
+            Msg::Clipboard(v) => {
+                self.cfg.allow_clipboard = v;
                 self.cfg.save();
             }
             Msg::Fullscreen(v) => {
@@ -437,7 +460,12 @@ impl App {
                 Bus::Host(ev) => match ev {
                     HostEvent::Listening { encoder, .. } => self.host = HostState::Waiting { encoder },
                     HostEvent::ConnectRequest { name, verification, .. } => {
-                        self.request = Some(Request { name, verification });
+                        self.request = Some(Request {
+                            name,
+                            verification,
+                            allow_input: self.cfg.allow_control,
+                            allow_clipboard: self.cfg.allow_clipboard,
+                        });
                     }
                     HostEvent::ClientConnected { name, .. } => {
                         self.request = None;

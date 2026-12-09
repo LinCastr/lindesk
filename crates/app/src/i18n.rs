@@ -97,6 +97,8 @@ impl Tx {
     }
     pub fn req_code(self, code: &str) -> String { match self.0 { Lang::Pt => format!("Código de verificação: {code}"), Lang::En => format!("Verification code: {code}") } }
     pub fn req_code_hint(self) -> &'static str { self.p("Se a pessoa estiver na chamada com você, confira se o código é o mesmo nos dois computadores.", "If the person is on a call with you, check that both computers show the same code.") }
+    pub fn req_perm_input(self) -> &'static str { self.p("Permitir teclado e mouse", "Allow keyboard and mouse") }
+    pub fn req_perm_clipboard(self) -> &'static str { self.p("Sincronizar área de transferência", "Sync clipboard") }
     pub fn accept(self) -> &'static str { self.p("Aceitar", "Accept") }
     pub fn always_allow(self) -> &'static str { self.p("Sempre permitir", "Always allow") }
     pub fn reject(self) -> &'static str { self.p("Recusar", "Reject") }
@@ -134,6 +136,7 @@ impl Tx {
         }
     }
     pub fn allow_control(self) -> (&'static str, &'static str) { (self.p("Permitir controle", "Allow control"), self.p("Deixa a outra pessoa usar seu teclado e mouse.", "Let the other person use your keyboard and mouse.")) }
+    pub fn allow_clipboard(self) -> (&'static str, &'static str) { (self.p("Sincronizar área de transferência", "Sync clipboard"), self.p("Compartilha texto copiado (Ctrl+C / Ctrl+V) entre os computadores.", "Share copied text between both computers.")) }
     pub fn show_cursor(self) -> (&'static str, &'static str) { (self.p("Mostrar meu ponteiro", "Show my mouse pointer"), self.p("Desenha o ponteiro no vídeo compartilhado.", "Draw the pointer in the shared video.")) }
     pub fn port(self) -> (&'static str, &'static str) { (self.p("Porta de rede (UDP)", "Network port (UDP)"), self.p("Precisa estar liberada no firewall/roteador para uso pela internet. Reinicie o compartilhamento para aplicar.", "Must be open in your firewall/router for internet use. Restart sharing to apply.")) }
     pub fn remembered_screen(self) -> (&'static str, &'static str) { (self.p("Tela lembrada", "Remembered screen"), self.p("Esquece qual tela ou janela você compartilhou.", "Forget which screen or window you shared.")) }

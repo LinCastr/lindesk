@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use lindesk_proto::clipboard::{self, ClipboardReassembler};
 use lindesk_proto::events::ViewerEvent;
 use lindesk_proto::session::{fingerprint, handshake_step, key_hex};
 use lindesk_proto::{Identity, InputEvent, Initiator, Msg, Reassembler, VERSION};
@@ -144,16 +145,23 @@ impl Session {
     }
 
     /// Spawns the receive and keepalive threads. Frames go to `decode`.
-    pub fn run(self: &Arc<Self>, decode: Arc<Decode>, emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>) {
+    pub fn run(self: &Arc<Self>, decode: Arc<Decode>, emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>, clipboard_sync: bool) {
         self.last_video_us.store(self.now_us(), Ordering::Relaxed);
+        let clip_last = Arc::new(Mutex::new(if clipboard_sync {
+            clipboard::read_text().unwrap_or_default()
+        } else {
+            String::new()
+        }));
         let me = self.clone();
         let emit_rx = emit.clone();
+        let clip_rx_last = clip_last.clone();
         let stats = Arc::new(Mutex::new((0u32, 0u32))); // (ok, lost) since last report
         let st = stats.clone();
         std::thread::Builder::new()
             .name("net-rx".into())
             .spawn(move || {
                 let mut re = Reassembler::default();
+                let mut clip_re = ClipboardReassembler::default();
                 let mut buf = vec![0u8; lindesk_proto::MAX_DATAGRAM];
                 let mut last_req = Instant::now() - Duration::from_secs(1);
                 let (mut seen_ok, mut seen_lost) = (0u32, 0u32);
@@ -181,6 +189,16 @@ impl Session {
                             seen_ok = re.ok;
                             seen_lost = re.lost;
                         }
+                        Msg::Clipboard { seq, part, total, data } if clipboard_sync => {
+                            if let Some(text) = clip_re.push(seq, part, total, data) {
+                                let mut last = clip_rx_last.lock().unwrap();
+                                if *last != text {
+                                    *last = text.clone();
+                                    drop(last);
+                                    clipboard::write_text(&text);
+                                }
+                            }
+                        }
                         Msg::Pong(t) => me.rtt_us.store(me.now_us().saturating_sub(t), Ordering::Relaxed),
                         Msg::Bye => {
                             me.stop.store(true, Ordering::Relaxed);
@@ -198,11 +216,34 @@ impl Session {
         std::thread::Builder::new()
             .name("net-tick".into())
             .spawn(move || {
+                let mut clip_seq = 0u32;
                 while !me.stop.load(Ordering::Relaxed) {
                     if me.now_us().saturating_sub(me.last_video_us.load(Ordering::Relaxed)) > VIDEO_SILENCE_US {
                         me.stop.store(true, Ordering::Relaxed);
                         emit(ViewerEvent::Error { message: "Connection lost: the other computer stopped sending video.".into() });
                         return;
+                    }
+                    if clipboard_sync {
+                        if let Some(text) = clipboard::read_text() {
+                            let changed = {
+                                let mut last = clip_last.lock().unwrap();
+                                if *last != text {
+                                    *last = text.clone();
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if changed {
+                                clip_seq = clip_seq.wrapping_add(1);
+                                let chunks = clipboard::fragment(clip_seq, &text);
+                                for _ in 0..2 {
+                                    for c in &chunks {
+                                        me.send(c);
+                                    }
+                                }
+                            }
+                        }
                     }
                     me.send(&Msg::Ping(me.now_us()));
                     let (ok, lost) = std::mem::take(&mut *stats.lock().unwrap());

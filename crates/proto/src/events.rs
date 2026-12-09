@@ -36,12 +36,22 @@ pub enum ViewerEvent {
     Error { message: String },
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Commands the window sends to the host process, one JSON line each on stdin.
 /// End of input means "stop".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum HostCommand {
-    Accept { trust: bool },
+    Accept {
+        trust: bool,
+        #[serde(default = "default_true")]
+        allow_input: bool,
+        #[serde(default = "default_true")]
+        allow_clipboard: bool,
+    },
     Reject,
     /// Disconnect the active client without stopping the host.
     Disconnect,

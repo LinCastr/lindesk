@@ -9,6 +9,7 @@
 //! access unit each; losing any fragment drops the whole frame (see
 //! [`Reassembler`]) because retransmitting is slower than the next frame.
 
+pub mod clipboard;
 pub mod events;
 pub mod id;
 pub mod session;
@@ -73,6 +74,8 @@ pub enum Msg {
     Bye,
     /// Host's answer to Hello: 0 waiting for the owner, 1 accepted, 2 denied.
     Status(u8),
+    /// UTF-8 clipboard chunk (see [`clipboard`]).
+    Clipboard { seq: u32, part: u16, total: u16, data: Vec<u8> },
 }
 
 impl Msg {
@@ -137,6 +140,13 @@ impl Msg {
                 b.push(9);
                 b.push(*v);
             }
+            Msg::Clipboard { seq, part, total, data } => {
+                b.push(10);
+                b.extend_from_slice(&seq.to_le_bytes());
+                b.extend_from_slice(&part.to_le_bytes());
+                b.extend_from_slice(&total.to_le_bytes());
+                b.extend_from_slice(data);
+            }
         }
         b
     }
@@ -184,6 +194,14 @@ impl Msg {
             }
             8 => Msg::Bye,
             9 => Msg::Status(u8_at(1)?),
+            10 => {
+                let seq = u32_at(1)?;
+                let part = u16_at(5)?;
+                let total = u16_at(7)?;
+                let data = p.get(9..).unwrap_or_default().to_vec();
+                ensure!(data.len() <= clipboard::CLIPBOARD_CHUNK, "clipboard chunk too large");
+                Msg::Clipboard { seq, part, total, data }
+            }
             t => bail!("unknown message type {t}"),
         })
     }
@@ -406,6 +424,7 @@ mod tests {
             Msg::Input { seq: 9, ev: InputEvent::Wheel { dx: -3, dy: 7 } },
             Msg::Input { seq: 1, ev: InputEvent::Key { code: 30, state: 2 } },
             Msg::Video(Shard { frame: 3, key: true, group: 0, groups: 1, idx: 1, k: 2, m: 1, len: 5, data: vec![7; FRAG_PAYLOAD] }),
+            Msg::Clipboard { seq: 4, part: 0, total: 2, data: b"copied text".to_vec() },
         ] {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
         }

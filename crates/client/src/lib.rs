@@ -24,6 +24,7 @@ pub struct Options {
     pub pinned: Option<[u8; 32]>,
     pub decoder: Decoder,
     pub fullscreen: bool,
+    pub clipboard: bool,
     /// Decode without a window for `seconds`, then exit (tests).
     pub headless_seconds: Option<u64>,
     /// External stop signal (e.g. parent GUI closing stdin).
@@ -59,7 +60,7 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
         let decode = Arc::new(Decode::new(opts.decoder, latest, move || {
             f.fetch_add(1, Ordering::Relaxed);
         })?);
-        session.run(decode, emit.clone());
+        session.run(decode, emit.clone(), false);
         let deadline = std::time::Instant::now() + Duration::from_secs(secs);
         while std::time::Instant::now() < deadline && !session.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
@@ -106,7 +107,7 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
             }
             emit2(ev);
         });
-        s2.run(Arc::new(decode), wrapped);
+        s2.run(Arc::new(decode), wrapped, opts.clipboard);
         Ok(())
     });
     if !closed_emitted.load(Ordering::Relaxed) {

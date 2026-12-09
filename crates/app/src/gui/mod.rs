@@ -149,6 +149,16 @@ pub enum Msg {
     DismissNotice,
 }
 
+/// Fires a non-blocking native Linux desktop notification if `notify-send` is installed.
+fn desktop_notify(title: &str, body: &str) {
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "lindesk", "-i", "lindesk", title, body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 /// The installer puts the menu icon in the user's icon folder; keep it in step with
 /// the icon built into this version (updates replace only the binary).
 fn refresh_menu_icon() {
@@ -579,6 +589,8 @@ impl App {
                 Bus::Host(ev) => match ev {
                     HostEvent::Listening { encoder, .. } => self.host = HostState::Waiting { encoder },
                     HostEvent::ConnectRequest { name, verification, .. } => {
+                        let x = self.tx();
+                        desktop_notify(&x.req_title(&name), &x.req_code(&verification));
                         self.request = Some(Request {
                             name,
                             verification,
@@ -611,6 +623,7 @@ impl App {
                         }
                     }
                     HostEvent::Chat { from, text } => {
+                        desktop_notify(&format!("lindesk — {from}"), &text);
                         self.host_chat.push((from, text));
                         if self.host_chat.len() > 50 {
                             self.host_chat.remove(0);
@@ -621,7 +634,9 @@ impl App {
                             let msg = if outgoing {
                                 self.tx().file_sent(&name)
                             } else {
-                                self.tx().file_received(&name, saved_to.as_deref().unwrap_or(""))
+                                let m = self.tx().file_received(&name, saved_to.as_deref().unwrap_or(""));
+                                desktop_notify("lindesk", &m);
+                                m
                             };
                             self.notice = Some((Kind2::Info, msg));
                         }

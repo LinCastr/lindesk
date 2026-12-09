@@ -127,6 +127,9 @@ pub fn run(
                 ViewerEvent::Stats { fps, rtt_ms, .. } => {
                     let _ = p2.send_event(window::UserEvent::Title(format!("lindesk — {fps} fps · {rtt_ms:.0} ms · {verification}")));
                 }
+                ViewerEvent::Reconnecting => {
+                    let _ = p2.send_event(window::UserEvent::Title("lindesk — Reconnecting…".into()));
+                }
                 ViewerEvent::Error { .. } => {
                     let _ = p2.send_event(window::UserEvent::Quit);
                 }

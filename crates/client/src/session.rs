@@ -23,13 +23,17 @@ const VIDEO_SILENCE_US: u64 = 8_000_000;
 
 pub struct Session {
     sock: UdpSocket,
+    host: SocketAddr,
+    identity: Identity,
+    remote_key: [u8; 32],
     chan: Mutex<lindesk_proto::Session>,
-    step3: Vec<u8>,
+    step3: Mutex<Vec<u8>>,
     name: String,
     seq: AtomicU32,
     chat_seq: AtomicU32,
     pub rtt_us: AtomicU64,
     last_video_us: AtomicU64,
+    reconnecting: AtomicBool,
     pub stop: AtomicBool,
     start: Instant,
 }
@@ -71,16 +75,53 @@ impl Session {
         }
         Ok(Arc::new(Self {
             sock,
+            host,
+            identity: id.clone(),
+            remote_key: remote,
             chan: Mutex::new(chan),
-            step3,
+            step3: Mutex::new(step3),
             name,
             seq: AtomicU32::new(1),
             chat_seq: AtomicU32::new(0),
             rtt_us: AtomicU64::new(0),
             last_video_us: AtomicU64::new(0),
+            reconnecting: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             start: Instant::now(),
         }))
+    }
+
+    /// Re-runs the Noise handshake and approval wait against the same host and
+    /// pinned identity after a transient network drop.
+    fn reconnect(&self, emit: &dyn Fn(ViewerEvent)) -> Result<()> {
+        let (init, m1) = Initiator::new(&self.identity)?;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut buf = vec![0u8; lindesk_proto::MAX_DATAGRAM];
+        let (chan, step3) = loop {
+            if self.stop.load(Ordering::Relaxed) {
+                bail!("Connection cancelled.");
+            }
+            if Instant::now() > deadline {
+                bail!("No answer from {} while reconnecting.", self.host);
+            }
+            let _ = self.sock.send(&m1);
+            let Ok(n) = self.sock.recv(&mut buf) else { continue };
+            if handshake_step(&buf[..n]) == Some(2) {
+                match init.step2(&buf[..n]) {
+                    Ok(r) => break r,
+                    Err(e) => bail!("Reconnect handshake failed: {e}"),
+                }
+            }
+        };
+        if chan.remote_static() != self.remote_key {
+            bail!("Host identity changed during reconnect.");
+        }
+        *self.chan.lock().unwrap() = chan;
+        *self.step3.lock().unwrap() = step3;
+        self.wait_accept(emit)?;
+        self.last_video_us.store(self.now_us(), Ordering::Relaxed);
+        self.send(&Msg::RequestKeyframe);
+        Ok(())
     }
 
     pub fn verification(&self) -> String {
@@ -101,7 +142,8 @@ impl Session {
         while Instant::now() < deadline && !self.stop.load(Ordering::Relaxed) {
             if last_hello.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
                 // Message 3 may have been lost; the host ignores duplicates.
-                let _ = self.sock.send(&self.step3);
+                let s3 = self.step3.lock().unwrap().clone();
+                let _ = self.sock.send(&s3);
                 self.send(&Msg::Hello { version: VERSION, name: self.name.clone() });
                 last_hello = Some(Instant::now());
             }
@@ -189,7 +231,15 @@ impl Session {
                 let (mut seen_ok, mut seen_lost) = (0u32, 0u32);
                 let mut first = true;
                 while !me.stop.load(Ordering::Relaxed) {
+                    if me.reconnecting.load(Ordering::Relaxed) {
+                        re = Reassembler::default();
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
                     let Ok(n) = me.sock.recv(&mut buf) else { continue };
+                    if me.reconnecting.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     let Ok(msg) = me.chan.lock().unwrap().open(&buf[..n]) else { continue };
                     match msg {
                         Msg::Video(shard) => {
@@ -253,6 +303,26 @@ impl Session {
                 let mut clip_seq = 0u32;
                 while !me.stop.load(Ordering::Relaxed) {
                     if me.now_us().saturating_sub(me.last_video_us.load(Ordering::Relaxed)) > VIDEO_SILENCE_US {
+                        emit(ViewerEvent::Reconnecting);
+                        me.reconnecting.store(true, Ordering::Relaxed);
+                        // Give net-rx a moment to yield the socket.
+                        std::thread::sleep(Duration::from_millis(350));
+                        let mut ok = false;
+                        for attempt in 1..=4u64 {
+                            if me.stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if me.reconnect(&*emit).is_ok() {
+                                ok = true;
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_secs(attempt));
+                        }
+                        me.reconnecting.store(false, Ordering::Relaxed);
+                        if ok {
+                            emit(ViewerEvent::Connected);
+                            continue;
+                        }
                         me.stop.store(true, Ordering::Relaxed);
                         emit(ViewerEvent::Error { message: "Connection lost: the other computer stopped sending video.".into() });
                         return;

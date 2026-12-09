@@ -119,6 +119,7 @@ impl Tx {
     pub fn disconnect(self) -> &'static str { self.p("Desconectar", "Disconnect") }
     pub fn sess_connecting(self) -> (&'static str, &'static str) { (self.p("Conectando…", "Connecting…"), self.p("Procurando o outro computador.", "Looking for the other computer.")) }
     pub fn sess_waiting(self, code: &str) -> (&'static str, String) { (self.p("Aguardando aprovação", "Waiting for approval"), match self.0 { Lang::Pt => format!("A outra pessoa precisa aceitar. Código de verificação: {code}"), Lang::En => format!("The other person must accept. Verification code: {code}") }) }
+    pub fn sess_reconnecting(self) -> (&'static str, &'static str) { (self.p("Reconectando…", "Reconnecting…"), self.p("A conexão caiu. Tentando retomar automaticamente.", "Connection dropped. Attempting to resume automatically.")) }
     pub fn sess_connected(self, fps: u32, ms: f32) -> (&'static str, String) { (self.p("Conectado", "Connected"), match self.0 { Lang::Pt => format!("{fps} fps · {ms:.0} ms de latência. F11 alterna tela cheia no visualizador."), Lang::En => format!("{fps} fps · {ms:.0} ms round trip. Press F11 in the viewer for full screen.") }) }
     pub fn recent_title(self) -> &'static str { self.p("Computadores salvos e recentes", "Saved & recent computers") }
     pub fn recent_empty(self) -> &'static str { self.p("Os computadores aos quais você se conectar aparecem aqui.", "Computers you connect to show up here for one-click access.") }

@@ -38,6 +38,7 @@ pub enum ViewerState {
     Idle,
     Connecting,
     Waiting { verification: String },
+    Reconnecting,
     Connected { fps: u32, rtt_ms: f32 },
 }
 
@@ -620,7 +621,7 @@ impl App {
                         }
                     }
                     ViewerEvent::Stats { fps, rtt_ms, .. } => self.viewer = ViewerState::Connected { fps, rtt_ms },
-                    ViewerEvent::Reconnecting => {}
+                    ViewerEvent::Reconnecting => self.viewer = ViewerState::Reconnecting,
                     ViewerEvent::Error { message } => {
                         let m = self.tx().localize(&message);
                         self.fail(m);

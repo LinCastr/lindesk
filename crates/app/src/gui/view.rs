@@ -340,6 +340,10 @@ impl App {
                 let (a, b) = x.sess_waiting(verification);
                 Some(self.session_card(t::WARN, a.into(), b, x))
             }
+            ViewerState::Reconnecting => {
+                let (a, b) = x.sess_reconnecting();
+                Some(self.session_card(t::WARN, a.into(), b.into(), x))
+            }
             ViewerState::Connected { fps, rtt_ms } => {
                 let (a, b) = x.sess_connected(*fps, *rtt_ms);
                 Some(self.session_card(t::GOOD, a.into(), b, x))

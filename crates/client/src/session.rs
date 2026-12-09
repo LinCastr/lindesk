@@ -12,6 +12,7 @@ use lindesk_proto::session::{fingerprint, handshake_step, key_hex};
 use lindesk_proto::{Identity, InputEvent, Initiator, Msg, Reassembler, VERSION};
 use socket2::{Domain, Socket, Type};
 
+use crate::audio::AudioPlayer;
 use crate::decode::Decode;
 
 /// How long the host's owner has to answer (the host itself gives up at 60 s).
@@ -145,7 +146,13 @@ impl Session {
     }
 
     /// Spawns the receive and keepalive threads. Frames go to `decode`.
-    pub fn run(self: &Arc<Self>, decode: Arc<Decode>, emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>, clipboard_sync: bool) {
+    pub fn run(
+        self: &Arc<Self>,
+        decode: Arc<Decode>,
+        audio: Option<Arc<AudioPlayer>>,
+        emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+        clipboard_sync: bool,
+    ) {
         self.last_video_us.store(self.now_us(), Ordering::Relaxed);
         let clip_last = Arc::new(Mutex::new(if clipboard_sync {
             clipboard::read_text().unwrap_or_default()
@@ -197,6 +204,11 @@ impl Session {
                                     drop(last);
                                     clipboard::write_text(&text);
                                 }
+                            }
+                        }
+                        Msg::Audio { data, .. } => {
+                            if let Some(a) = &audio {
+                                a.push(data);
                             }
                         }
                         Msg::Pong(t) => me.rtt_us.store(me.now_us().saturating_sub(t), Ordering::Relaxed),

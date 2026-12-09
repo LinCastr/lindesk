@@ -1,3 +1,4 @@
+mod audio;
 mod decode;
 mod session;
 mod window;
@@ -25,6 +26,7 @@ pub struct Options {
     pub decoder: Decoder,
     pub fullscreen: bool,
     pub clipboard: bool,
+    pub audio: bool,
     /// Decode without a window for `seconds`, then exit (tests).
     pub headless_seconds: Option<u64>,
     /// External stop signal (e.g. parent GUI closing stdin).
@@ -60,7 +62,7 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
         let decode = Arc::new(Decode::new(opts.decoder, latest, move || {
             f.fetch_add(1, Ordering::Relaxed);
         })?);
-        session.run(decode, emit.clone(), false);
+        session.run(decode, None, emit.clone(), false);
         let deadline = std::time::Instant::now() + Duration::from_secs(secs);
         while std::time::Instant::now() < deadline && !session.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
@@ -70,13 +72,25 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
         return Ok(());
     }
 
+    let audio = if opts.audio {
+        match audio::AudioPlayer::new() {
+            Ok(p) => Some(Arc::new(p)),
+            Err(e) => {
+                log::warn!("audio playback unavailable, continuing video-only: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let audio_rx = audio.clone();
     let s2 = session.clone();
     let l2 = latest.clone();
     let emit2 = emit.clone();
     let verification = session.verification();
     let closed_emitted = Arc::new(AtomicBool::new(false));
     let closed_flag = closed_emitted.clone();
-    let result = window::run(session.clone(), latest, opts.fullscreen, move |proxy| {
+    let result = window::run(session.clone(), latest, audio, opts.fullscreen, move |proxy| {
         let p2 = proxy.clone();
         let p_stop = proxy.clone();
         let decode = Decode::new(opts.decoder, l2, move || {
@@ -107,7 +121,7 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
             }
             emit2(ev);
         });
-        s2.run(Arc::new(decode), wrapped, opts.clipboard);
+        s2.run(Arc::new(decode), audio_rx, wrapped, opts.clipboard);
         Ok(())
     });
     if !closed_emitted.load(Ordering::Relaxed) {

@@ -1,3 +1,4 @@
+mod audio;
 mod inject;
 mod net;
 mod pipeline;
@@ -43,6 +44,7 @@ pub struct Options {
     pub cursor: bool,
     pub input: bool,
     pub clipboard: bool,
+    pub audio: bool,
 }
 
 const PENDING_TIMEOUT: Duration = Duration::from_secs(60);
@@ -78,6 +80,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
         source,
         Settings { encoder: opts.encoder, fps: opts.fps, kbps: opts.bitrate },
     )?;
+    let audio = audio::AudioStreamer::new(net.clone(), opts.source == "test");
     let mut injector = if opts.input {
         match inject::Injector::new() {
             Ok(i) => Some(i),
@@ -113,6 +116,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             emit(HostEvent::ClientLeft { reason: reason.into() });
         }
         streamer.stop();
+        audio.stop();
         net.drop_session();
         if let Some(i) = inj {
             i.release_all();
@@ -124,7 +128,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
         // Answers from the window (accept / reject / forget a computer).
         while let Ok(cmd) = commands.try_recv() {
             match cmd {
-                HostCommand::Accept { trust, allow_input, allow_clipboard } => {
+                HostCommand::Accept { trust, allow_input, allow_clipboard, allow_audio } => {
                     if let State::Pending { name, .. } = &state {
                         let name = name.clone();
                         if let Some(key) = net.remote_static() {
@@ -133,6 +137,11 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                                 emit(HostEvent::Trusted { key: key_hex(&key), name: name.clone() });
                             }
                             activate(&net, &streamer, &emit, name.clone(), &key);
+                            if opts.audio && allow_audio {
+                                if let Err(e) = audio.start() {
+                                    log::warn!("audio unavailable: {e:#}");
+                                }
+                            }
                             clip_rx = ClipboardReassembler::default();
                             let eff_clip = opts.clipboard && allow_clipboard;
                             clip_last = if eff_clip { clipboard::read_text().unwrap_or_default() } else { String::new() };
@@ -172,6 +181,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             Rx::Established => {
                 // A fresh handshake replaces whatever was running.
                 streamer.stop();
+                audio.stop();
                 if let Some(i) = injector.as_mut() {
                     i.release_all();
                 }
@@ -193,6 +203,11 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     let name = if name.trim().is_empty() { from.ip().to_string() } else { name };
                     if opts.accept_all || trusted.contains(&key) {
                         activate(&net, &streamer, &emit, name.clone(), &key);
+                        if opts.audio {
+                            if let Err(e) = audio.start() {
+                                log::warn!("audio unavailable: {e:#}");
+                            }
+                        }
                         clip_rx = ClipboardReassembler::default();
                         clip_last = if opts.clipboard { clipboard::read_text().unwrap_or_default() } else { String::new() };
                         state = State::Active { allow_input: opts.input, allow_clipboard: opts.clipboard };

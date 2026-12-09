@@ -24,6 +24,7 @@ use reed_solomon_erasure::galois_8::ReedSolomon;
 pub const VERSION: u16 = 3;
 /// Payload bytes of one video fragment. Keeps the datagram under a 1280 MTU.
 pub const FRAG_PAYLOAD: usize = 1100;
+pub const MAX_AUDIO_PACKET: usize = 1200;
 pub const MAX_DATAGRAM: usize = 1500;
 pub const MAX_NAME: usize = 48;
 
@@ -76,6 +77,8 @@ pub enum Msg {
     Status(u8),
     /// UTF-8 clipboard chunk (see [`clipboard`]).
     Clipboard { seq: u32, part: u16, total: u16, data: Vec<u8> },
+    /// One Opus audio frame (typically 20 ms at 48 kHz stereo).
+    Audio { seq: u32, data: Vec<u8> },
 }
 
 impl Msg {
@@ -147,6 +150,11 @@ impl Msg {
                 b.extend_from_slice(&total.to_le_bytes());
                 b.extend_from_slice(data);
             }
+            Msg::Audio { seq, data } => {
+                b.push(11);
+                b.extend_from_slice(&seq.to_le_bytes());
+                b.extend_from_slice(data);
+            }
         }
         b
     }
@@ -201,6 +209,12 @@ impl Msg {
                 let data = p.get(9..).unwrap_or_default().to_vec();
                 ensure!(data.len() <= clipboard::CLIPBOARD_CHUNK, "clipboard chunk too large");
                 Msg::Clipboard { seq, part, total, data }
+            }
+            11 => {
+                let seq = u32_at(1)?;
+                let data = p.get(5..).unwrap_or_default().to_vec();
+                ensure!(!data.is_empty() && data.len() <= MAX_AUDIO_PACKET, "bad audio packet size");
+                Msg::Audio { seq, data }
             }
             t => bail!("unknown message type {t}"),
         })
@@ -425,6 +439,7 @@ mod tests {
             Msg::Input { seq: 1, ev: InputEvent::Key { code: 30, state: 2 } },
             Msg::Video(Shard { frame: 3, key: true, group: 0, groups: 1, idx: 1, k: 2, m: 1, len: 5, data: vec![7; FRAG_PAYLOAD] }),
             Msg::Clipboard { seq: 4, part: 0, total: 2, data: b"copied text".to_vec() },
+            Msg::Audio { seq: 77, data: vec![0xaa, 0xbb, 0xcc] },
         ] {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
         }

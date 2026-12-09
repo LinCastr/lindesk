@@ -115,6 +115,9 @@ pub fn spawn_host(cfg: &Config, listen_port: u16, tx: Sender<Bus>) -> Result<Han
     if !cfg.allow_clipboard {
         args.push("--no-clipboard".into());
     }
+    if !cfg.allow_audio {
+        args.push("--no-audio".into());
+    }
     spawn("host", args, vec![], tx, Bus::Host, Bus::HostExit)
 }
 
@@ -129,6 +132,9 @@ pub fn spawn_viewer(cfg: &Config, target: &str, pin: Option<String>, tx: Sender<
     }
     if !cfg.allow_clipboard {
         args.push("--no-clipboard".into());
+    }
+    if !cfg.allow_audio {
+        args.push("--no-audio".into());
     }
     spawn("view", args, vec![], tx, Bus::Viewer, Bus::ViewerExit)
 }

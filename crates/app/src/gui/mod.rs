@@ -48,6 +48,7 @@ pub struct Request {
     pub verification: String,
     pub allow_input: bool,
     pub allow_clipboard: bool,
+    pub allow_audio: bool,
 }
 
 pub enum UpdateState {
@@ -102,6 +103,7 @@ pub enum Msg {
     Reject,
     ReqInput(bool),
     ReqClipboard(bool),
+    ReqAudio(bool),
     IdInput(String),
     Connect,
     ConnectRecent(usize),
@@ -115,6 +117,7 @@ pub enum Msg {
     Cursor(bool),
     Control(bool),
     Clipboard(bool),
+    Audio(bool),
     Fullscreen(bool),
     AutoUpdate(bool),
     CheckUpdate,
@@ -289,6 +292,7 @@ impl App {
                             trust,
                             allow_input: req.allow_input,
                             allow_clipboard: req.allow_clipboard,
+                            allow_audio: req.allow_audio,
                         });
                     }
                 }
@@ -308,6 +312,11 @@ impl App {
             Msg::ReqClipboard(v) => {
                 if let Some(req) = self.request.as_mut() {
                     req.allow_clipboard = v;
+                }
+            }
+            Msg::ReqAudio(v) => {
+                if let Some(req) = self.request.as_mut() {
+                    req.allow_audio = v;
                 }
             }
             Msg::IdInput(s) => {
@@ -370,6 +379,10 @@ impl App {
             }
             Msg::Clipboard(v) => {
                 self.cfg.allow_clipboard = v;
+                self.cfg.save();
+            }
+            Msg::Audio(v) => {
+                self.cfg.allow_audio = v;
                 self.cfg.save();
             }
             Msg::Fullscreen(v) => {
@@ -465,6 +478,7 @@ impl App {
                             verification,
                             allow_input: self.cfg.allow_control,
                             allow_clipboard: self.cfg.allow_clipboard,
+                            allow_audio: self.cfg.allow_audio,
                         });
                     }
                     HostEvent::ClientConnected { name, .. } => {

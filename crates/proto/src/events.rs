@@ -51,6 +51,8 @@ pub enum HostCommand {
         allow_input: bool,
         #[serde(default = "default_true")]
         allow_clipboard: bool,
+        #[serde(default = "default_true")]
+        allow_audio: bool,
     },
     Reject,
     /// Disconnect the active client without stopping the host.

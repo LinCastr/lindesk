@@ -50,6 +50,8 @@ struct HostArgs {
     no_input: bool,
     #[arg(long)]
     no_clipboard: bool,
+    #[arg(long)]
+    no_audio: bool,
     /// Accept every connection without asking (tests only).
     #[arg(long)]
     accept_all: bool,
@@ -77,6 +79,8 @@ struct ViewArgs {
     fullscreen: bool,
     #[arg(long)]
     no_clipboard: bool,
+    #[arg(long)]
+    no_audio: bool,
     #[arg(long)]
     json: bool,
     /// Decode without a window and exit after N seconds (tests).
@@ -113,8 +117,8 @@ fn run_host(a: HostArgs) -> Result<()> {
                     lindesk_proto::events::from_line::<HostCommand>(&line)
                 } else {
                     match line.trim() {
-                        "y" => Some(HostCommand::Accept { trust: false, allow_input: true, allow_clipboard: true }),
-                        "a" => Some(HostCommand::Accept { trust: true, allow_input: true, allow_clipboard: true }),
+                        "y" => Some(HostCommand::Accept { trust: false, allow_input: true, allow_clipboard: true, allow_audio: true }),
+                        "a" => Some(HostCommand::Accept { trust: true, allow_input: true, allow_clipboard: true, allow_audio: true }),
                         "n" => Some(HostCommand::Reject),
                         _ => None,
                     }
@@ -155,6 +159,7 @@ fn run_host(a: HostArgs) -> Result<()> {
             cursor: !a.no_cursor,
             input: !a.no_input,
             clipboard: !a.no_clipboard,
+            audio: !a.no_audio,
         },
         stop,
         rx,
@@ -250,6 +255,7 @@ fn run_view(a: ViewArgs) -> Result<()> {
             decoder: parse_decoder(&a.decoder)?,
             fullscreen: a.fullscreen,
             clipboard: !a.no_clipboard,
+            audio: !a.no_audio,
             headless_seconds: a.headless_seconds,
             stop,
         },

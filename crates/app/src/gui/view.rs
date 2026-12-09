@@ -150,6 +150,12 @@ impl App {
                         .align_y(Alignment::Center),
                 );
             }
+            if self.cfg.allow_audio {
+                perms = perms.push(
+                    row![text(x.req_perm_audio()).size(14).width(Length::Fill), switch(req.allow_audio, Msg::ReqAudio)]
+                        .align_y(Alignment::Center),
+                );
+            }
             let panel = card(
                 column![
                     text(x.req_title(&req.name)).size(22).font(t::BOLD),
@@ -396,6 +402,7 @@ impl App {
                 setting_row(x.quality().0, x.quality().1, quality),
                 setting_row(x.allow_control().0, x.allow_control().1, switch(self.cfg.allow_control, Msg::Control)),
                 setting_row(x.allow_clipboard().0, x.allow_clipboard().1, switch(self.cfg.allow_clipboard, Msg::Clipboard)),
+                setting_row(x.allow_audio().0, x.allow_audio().1, switch(self.cfg.allow_audio, Msg::Audio)),
                 setting_row(x.show_cursor().0, x.show_cursor().1, switch(self.cfg.cursor, Msg::Cursor)),
                 setting_row(x.port().0, x.port().1, port),
                 setting_row(x.remembered_screen().0, x.remembered_screen().1, btn(x.forget(), Some(Msg::ForgetScreen), t::secondary)),

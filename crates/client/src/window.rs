@@ -13,6 +13,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
 use winit::window::{Fullscreen, Window, WindowId};
 
+use crate::audio::AudioPlayer;
 use crate::decode::Latest;
 use crate::session::Session;
 
@@ -36,6 +37,7 @@ const EV_KEY_DELETE: u16 = 111;
 struct App {
     session: Arc<Session>,
     latest: Latest,
+    audio: Option<Arc<AudioPlayer>>,
     fullscreen: bool,
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
@@ -47,6 +49,7 @@ struct App {
     input_paused: bool,
     /// Present 1:1 pixel ratio (centered, cropped if larger) instead of fit-to-window.
     original_size: bool,
+    muted: bool,
     modifiers: winit::keyboard::ModifiersState,
     base_title: String,
 }
@@ -129,6 +132,9 @@ impl App {
             }
             if self.original_size {
                 title.push_str(" [1:1]");
+            }
+            if self.muted {
+                title.push_str(" [muted]");
             }
             w.set_title(&title);
         }
@@ -315,6 +321,13 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             return;
                         }
+                        PhysicalKey::Code(KeyCode::KeyM) => {
+                            if let Some(a) = &self.audio {
+                                self.muted = a.toggle_mute();
+                                self.update_title();
+                            }
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -338,6 +351,7 @@ impl ApplicationHandler<UserEvent> for App {
 pub fn run(
     session: Arc<Session>,
     latest: Latest,
+    audio: Option<Arc<AudioPlayer>>,
     fullscreen: bool,
     build: impl FnOnce(winit::event_loop::EventLoopProxy<UserEvent>) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
@@ -346,6 +360,7 @@ pub fn run(
     let mut app = App {
         session,
         latest,
+        audio,
         fullscreen,
         window: None,
         surface: None,
@@ -355,6 +370,7 @@ pub fn run(
         scroll_accum: (0.0, 0.0),
         input_paused: false,
         original_size: false,
+        muted: false,
         modifiers: winit::keyboard::ModifiersState::empty(),
         base_title: "lindesk".into(),
     };

@@ -9,6 +9,7 @@
 //! access unit each; losing any fragment drops the whole frame (see
 //! [`Reassembler`]) because retransmitting is slower than the next frame.
 
+pub mod auth;
 pub mod clipboard;
 pub mod events;
 pub mod file_xfer;
@@ -27,6 +28,7 @@ pub const VERSION: u16 = 3;
 pub const FRAG_PAYLOAD: usize = 1100;
 pub const MAX_AUDIO_PACKET: usize = 1200;
 pub const MAX_CHAT_BYTES: usize = 1000;
+pub const MAX_PASSWORD_BYTES: usize = 128;
 pub const MAX_DATAGRAM: usize = 1500;
 pub const MAX_NAME: usize = 48;
 
@@ -89,6 +91,8 @@ pub enum Msg {
     FileChunk { id: u32, offset: u64, data: Vec<u8> },
     /// Cumulative ACK: receiver has written all bytes up to `next_offset`.
     FileAck { id: u32, next_offset: u64 },
+    /// Unattended access password (sent inside the encrypted Noise channel).
+    Auth { password: String },
 }
 
 impl Msg {
@@ -192,6 +196,14 @@ impl Msg {
                 b.extend_from_slice(&id.to_le_bytes());
                 b.extend_from_slice(&next_offset.to_le_bytes());
             }
+            Msg::Auth { password } => {
+                b.push(16);
+                let mut end = password.len().min(MAX_PASSWORD_BYTES);
+                while end > 0 && !password.is_char_boundary(end) {
+                    end -= 1;
+                }
+                b.extend_from_slice(&password.as_bytes()[..end]);
+            }
         }
         b
     }
@@ -278,6 +290,11 @@ impl Msg {
                 Msg::FileChunk { id, offset, data }
             }
             15 => Msg::FileAck { id: u32_at(1)?, next_offset: u64_at(5)? },
+            16 => {
+                let raw = p.get(1..).unwrap_or_default();
+                ensure!(!raw.is_empty() && raw.len() <= MAX_PASSWORD_BYTES, "bad auth length");
+                Msg::Auth { password: String::from_utf8(raw.to_vec())? }
+            }
             t => bail!("unknown message type {t}"),
         })
     }
@@ -506,6 +523,7 @@ mod tests {
             Msg::FileStart { id: 1, size: 4096, name: "report.pdf".into() },
             Msg::FileChunk { id: 1, offset: 1024, data: vec![1, 2, 3, 4] },
             Msg::FileAck { id: 1, next_offset: 2048 },
+            Msg::Auth { password: "secret-pass".into() },
         ] {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
         }

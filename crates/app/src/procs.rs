@@ -126,7 +126,7 @@ pub fn spawn_host(cfg: &Config, listen_port: u16, tx: Sender<Bus>) -> Result<Han
     spawn("host", args, vec![], tx, Bus::Host, Bus::HostExit)
 }
 
-pub fn spawn_viewer(cfg: &Config, target: &str, pin: Option<String>, tx: Sender<Bus>) -> Result<Handle> {
+pub fn spawn_viewer(cfg: &Config, target: &str, pin: Option<String>, password: Option<String>, tx: Sender<Bus>) -> Result<Handle> {
     let mut args = vec![target.to_string(), "--decoder".into(), cfg.decoder.clone(), "--name".into(), config::computer_name()];
     if let Some(p) = pin {
         args.push("--pin".into());
@@ -141,5 +141,9 @@ pub fn spawn_viewer(cfg: &Config, target: &str, pin: Option<String>, tx: Sender<
     if !cfg.allow_audio {
         args.push("--no-audio".into());
     }
-    spawn("view", args, vec![], tx, Bus::Viewer, Bus::ViewerExit)
+    let mut env = Vec::new();
+    if let Some(pw) = password.filter(|s| !s.is_empty()) {
+        env.push(("LINDESK_PASSWORD", pw));
+    }
+    spawn("view", args, env, tx, Bus::Viewer, Bus::ViewerExit)
 }

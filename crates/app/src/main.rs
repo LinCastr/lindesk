@@ -81,6 +81,9 @@ struct ViewArgs {
     no_clipboard: bool,
     #[arg(long)]
     no_audio: bool,
+    /// Optional unattended access password (or set LINDESK_PASSWORD).
+    #[arg(long, env = "LINDESK_PASSWORD")]
+    password: Option<String>,
     /// Record incoming H.264 stream to disk immediately on connect.
     #[arg(long)]
     record: bool,
@@ -154,6 +157,7 @@ fn run_host(a: HostArgs) -> Result<()> {
             listen: a.listen.unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], cfg.port))),
             identity: config::identity(),
             trusted,
+            unattended_hash: cfg.unattended_hash.clone(),
             accept_all: a.accept_all,
             source: a.source,
             encoder: parse_encoder(&a.encoder)?,
@@ -261,6 +265,7 @@ fn run_view(a: ViewArgs) -> Result<()> {
             host,
             identity: config::identity(),
             name: a.name.unwrap_or_else(config::computer_name),
+            password: a.password.filter(|s| !s.is_empty()),
             pinned,
             decoder: parse_decoder(&a.decoder)?,
             fullscreen: a.fullscreen,

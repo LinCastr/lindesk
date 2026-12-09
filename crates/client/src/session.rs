@@ -31,6 +31,7 @@ pub struct Session {
     chan: Mutex<lindesk_proto::Session>,
     step3: Mutex<Vec<u8>>,
     name: String,
+    password: Option<String>,
     seq: AtomicU32,
     chat_seq: AtomicU32,
     file_tx_id: AtomicU32,
@@ -46,7 +47,14 @@ pub struct Session {
 impl Session {
     /// Opens the socket and runs the Noise handshake with the host.
     /// `pinned` is the host key remembered from an earlier visit, if any.
-    pub fn connect(host: SocketAddr, id: &Identity, name: String, pinned: Option<[u8; 32]>, emit: &dyn Fn(ViewerEvent)) -> Result<Arc<Self>> {
+    pub fn connect(
+        host: SocketAddr,
+        id: &Identity,
+        name: String,
+        password: Option<String>,
+        pinned: Option<[u8; 32]>,
+        emit: &dyn Fn(ViewerEvent),
+    ) -> Result<Arc<Self>> {
         let local: SocketAddr = if host.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }.parse()?;
         let s = Socket::new(Domain::for_address(local), Type::DGRAM, None)?;
         s.set_recv_buffer_size(4 << 20)?;
@@ -86,6 +94,7 @@ impl Session {
             chan: Mutex::new(chan),
             step3: Mutex::new(step3),
             name,
+            password,
             seq: AtomicU32::new(1),
             chat_seq: AtomicU32::new(0),
             file_tx_id: AtomicU32::new(0),
@@ -153,6 +162,11 @@ impl Session {
                 let s3 = self.step3.lock().unwrap().clone();
                 let _ = self.sock.send(&s3);
                 self.send(&Msg::Hello { version: VERSION, name: self.name.clone() });
+                if let Some(pw) = &self.password {
+                    if !pw.is_empty() {
+                        self.send(&Msg::Auth { password: pw.clone() });
+                    }
+                }
                 last_hello = Some(Instant::now());
             }
             let Ok(n) = self.sock.recv(&mut buf) else { continue };

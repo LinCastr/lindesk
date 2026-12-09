@@ -34,6 +34,8 @@ pub struct Options {
     pub identity: Identity,
     /// Public keys of computers that connect without asking.
     pub trusted: Vec<[u8; 32]>,
+    /// Optional salted hash for unattended password access.
+    pub unattended_hash: Option<String>,
     /// Accept everybody (tests and headless use only).
     pub accept_all: bool,
     /// portal | test | node:<pipewire-node-id>
@@ -108,6 +110,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut file_tx_id = 0u32;
     let mut file_tx: Option<FileSender> = None;
     let mut file_rx: Option<FileReceiver> = None;
+    let mut auth_failures = 0u32;
+    let mut auth_locked_until: Option<Instant> = None;
     let mut kbps = opts.bitrate;
     let mut calm = 0u32;
 
@@ -262,6 +266,37 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     }
                 }
                 (State::Pending { .. }, Msg::Hello { .. }) => net.send(&Msg::Status(0)),
+                (State::Pending { name, .. }, Msg::Auth { password }) => {
+                    let locked = auth_locked_until.is_some_and(|until| Instant::now() < until);
+                    if let (Some(hash), false) = (opts.unattended_hash.as_deref(), locked) {
+                        if lindesk_proto::auth::verify_password(hash, &password) {
+                            auth_failures = 0;
+                            let name = name.clone();
+                            if let Some(key) = net.remote_static() {
+                                activate(&net, &streamer, &emit, name.clone(), &key);
+                                if opts.audio {
+                                    if let Err(e) = audio.start() {
+                                        log::warn!("audio unavailable: {e:#}");
+                                    }
+                                }
+                                clip_rx = ClipboardReassembler::default();
+                                chat_rx_last = None;
+                                clip_last = if opts.clipboard { clipboard::read_text().unwrap_or_default() } else { String::new() };
+                                state = State::Active { name, allow_input: opts.input, allow_clipboard: opts.clipboard };
+                            }
+                        } else {
+                            auth_failures += 1;
+                            if auth_failures >= 5 {
+                                auth_failures = 0;
+                                auth_locked_until = Some(Instant::now() + Duration::from_secs(30));
+                            }
+                            for _ in 0..3 {
+                                net.send(&Msg::Status(2));
+                            }
+                            hang_up(&mut state, injector.as_mut(), "wrong password", false);
+                        }
+                    }
+                }
                 (State::Active { .. }, Msg::Hello { .. }) => net.send(&Msg::Status(1)),
                 (State::Active { .. }, Msg::RequestKeyframe) => streamer.force_keyframe(),
                 (State::Active { .. }, Msg::Stats { frames_ok, frames_lost }) => {

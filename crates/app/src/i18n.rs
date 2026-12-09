@@ -157,6 +157,10 @@ impl Tx {
     }
     pub fn allow_control(self) -> (&'static str, &'static str) { (self.p("Permitir controle", "Allow control"), self.p("Deixa a outra pessoa usar seu teclado e mouse.", "Let the other person use your keyboard and mouse.")) }
     pub fn allow_clipboard(self) -> (&'static str, &'static str) { (self.p("Sincronizar área de transferência", "Sync clipboard"), self.p("Compartilha texto copiado (Ctrl+C / Ctrl+V) entre os computadores.", "Share copied text between both computers.")) }
+    pub fn password_placeholder(self) -> &'static str { self.p("Senha de acesso autônomo (opcional)", "Unattended access password (optional)") }
+    pub fn unattended_pw(self) -> (&'static str, &'static str) { (self.p("Senha de acesso autônomo", "Unattended access password"), self.p("Permite conectar sem clicar em Aceitar (salva apenas como hash com salt).", "Allows connecting without clicking Accept (stored only as a salted hash).")) }
+    pub fn unattended_set(self) -> &'static str { self.p("Senha definida", "Password set") }
+    pub fn clear(self) -> &'static str { self.p("Limpar", "Clear") }
     pub fn allow_audio(self) -> (&'static str, &'static str) { (self.p("Transmitir áudio", "Share audio"), self.p("Envia o áudio do sistema para quem conectar (Opus 48 kHz).", "Stream system audio to the remote viewer (Opus 48 kHz).")) }
     pub fn show_cursor(self) -> (&'static str, &'static str) { (self.p("Mostrar meu ponteiro", "Show my mouse pointer"), self.p("Desenha o ponteiro no vídeo compartilhado.", "Draw the pointer in the shared video.")) }
     pub fn port(self) -> (&'static str, &'static str) { (self.p("Porta de rede (UDP)", "Network port (UDP)"), self.p("Precisa estar liberada no firewall/roteador para uso pela internet. Reinicie o compartilhamento para aplicar.", "Must be open in your firewall/router for internet use. Restart sharing to apply.")) }

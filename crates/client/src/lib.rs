@@ -23,6 +23,8 @@ pub struct Options {
     pub identity: lindesk_proto::Identity,
     /// Display name of this computer, shown in the host's accept dialog.
     pub name: String,
+    /// Optional unattended access password.
+    pub password: Option<String>,
     /// Host key remembered from an earlier visit; a different key aborts.
     pub pinned: Option<[u8; 32]>,
     pub decoder: Decoder,
@@ -45,7 +47,7 @@ pub fn run(
 ) -> Result<()> {
     let emit: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::new(emit);
     emit(ViewerEvent::Connecting);
-    let session = Session::connect(opts.host, &opts.identity, opts.name.clone(), opts.pinned, &*emit)?;
+    let session = Session::connect(opts.host, &opts.identity, opts.name.clone(), opts.password.clone(), opts.pinned, &*emit)?;
     let ext_stop = opts.stop;
     // Propagate external stop signal into the session even during wait_accept.
     let s_watch = session.clone();

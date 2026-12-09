@@ -337,7 +337,14 @@ impl App {
             .font(t::MONO)
             .style(t::field);
         let go = btn(x.connect(), (idle && valid).then_some(Msg::Connect), t::primary);
-        let entry = card(column![card_title(x.conn_card()), hint(x.conn_hint()), row![input, go].spacing(8).align_y(Alignment::Center)].spacing(12));
+        let pw = text_input(x.password_placeholder(), &self.password_input)
+            .on_input(Msg::PasswordInput)
+            .on_submit_maybe((idle && valid).then_some(Msg::Connect))
+            .secure(true)
+            .padding([8, 12])
+            .size(14)
+            .style(t::field);
+        let entry = card(column![card_title(x.conn_card()), hint(x.conn_hint()), row![input, go].spacing(8).align_y(Alignment::Center), pw].spacing(12));
 
         let session: Option<Element<'_, Msg>> = match &self.viewer {
             ViewerState::Idle => None,
@@ -464,6 +471,24 @@ impl App {
                 setting_row(x.allow_control().0, x.allow_control().1, switch(self.cfg.allow_control, Msg::Control)),
                 setting_row(x.allow_clipboard().0, x.allow_clipboard().1, switch(self.cfg.allow_clipboard, Msg::Clipboard)),
                 setting_row(x.allow_audio().0, x.allow_audio().1, switch(self.cfg.allow_audio, Msg::Audio)),
+                {
+                    let pw_in = text_input(
+                        if self.cfg.unattended_hash.is_some() { x.unattended_set() } else { x.password_placeholder() },
+                        &self.unattended_input,
+                    )
+                    .on_input(Msg::UnattendedInput)
+                    .on_submit(Msg::SaveUnattended)
+                    .secure(true)
+                    .width(220)
+                    .padding([8, 12])
+                    .size(14)
+                    .style(t::field);
+                    let mut ctrls = row![pw_in, btn(x.save(), (!self.unattended_input.trim().is_empty()).then_some(Msg::SaveUnattended), t::secondary)].spacing(8).align_y(Alignment::Center);
+                    if self.cfg.unattended_hash.is_some() {
+                        ctrls = ctrls.push(btn(x.clear(), Some(Msg::ClearUnattended), t::danger));
+                    }
+                    setting_row(x.unattended_pw().0, x.unattended_pw().1, ctrls)
+                },
                 setting_row(x.show_cursor().0, x.show_cursor().1, switch(self.cfg.cursor, Msg::Cursor)),
                 setting_row(x.port().0, x.port().1, port),
                 setting_row(x.remembered_screen().0, x.remembered_screen().1, btn(x.forget(), Some(Msg::ForgetScreen), t::secondary)),

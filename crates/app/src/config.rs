@@ -84,6 +84,8 @@ pub struct Config {
     pub route_pref: Option<String>,
     pub trusted: Vec<Trusted>,
     pub known_hosts: Vec<KnownHost>,
+    /// Optional salted hash for unattended password access (`v1$<salt>$<digest>`).
+    pub unattended_hash: Option<String>,
     pub quality: Quality,
     pub encoder: String,
     pub decoder: String,
@@ -104,6 +106,7 @@ impl Default for Config {
             route_pref: None,
             trusted: Vec::new(),
             known_hosts: Vec::new(),
+            unattended_hash: None,
             quality: Quality::Balanced,
             encoder: "auto".into(),
             decoder: "auto".into(),

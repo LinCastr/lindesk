@@ -83,6 +83,8 @@ pub struct App {
     viewer_child: Option<Handle>,
     viewer_id: Option<String>,
     id_input: String,
+    password_input: String,
+    unattended_input: String,
     notice: Option<(Kind2, String)>,
     update: UpdateState,
     copied_at: Option<Instant>,
@@ -114,6 +116,10 @@ pub enum Msg {
     ReqClipboard(bool),
     ReqAudio(bool),
     IdInput(String),
+    PasswordInput(String),
+    UnattendedInput(String),
+    SaveUnattended,
+    ClearUnattended,
     Connect,
     ConnectRecent(usize),
     ToggleFavorite(usize),
@@ -228,6 +234,8 @@ impl App {
                 viewer_child: None,
                 viewer_id: None,
                 id_input: String::new(),
+                password_input: String::new(),
+                unattended_input: String::new(),
                 notice: None,
                 update,
                 copied_at: None,
@@ -364,6 +372,22 @@ impl App {
             Msg::IdInput(s) => {
                 let cleaned: String = s.chars().filter(|c| c.is_ascii_digit() || *c == ':').collect();
                 self.id_input = if cleaned.len() == 10 && !cleaned.contains(':') { id::pretty(&cleaned) } else { cleaned };
+            }
+            Msg::PasswordInput(s) => self.password_input = s,
+            Msg::UnattendedInput(s) => self.unattended_input = s,
+            Msg::SaveUnattended => {
+                let pw = self.unattended_input.trim();
+                if !pw.is_empty() {
+                    self.cfg.unattended_hash = Some(lindesk_proto::auth::hash_password(pw));
+                    self.cfg.save();
+                    self.unattended_input.clear();
+                    self.notice = Some((Kind2::Info, self.tx().unattended_set().into()));
+                }
+            }
+            Msg::ClearUnattended => {
+                self.cfg.unattended_hash = None;
+                self.cfg.save();
+                self.unattended_input.clear();
             }
             Msg::Connect => {
                 let t = self.id_input.clone();
@@ -544,7 +568,8 @@ impl App {
         let Some(id_text) = id::of(addr) else { return };
         let target = if addr.port() == id::DEFAULT_PORT { id_text.clone() } else { format!("{id_text}:{}", addr.port()) };
         let pin = self.cfg.pinned_for(&id_text).map(|k| lindesk_proto::session::key_hex(&k));
-        match procs::spawn_viewer(&self.cfg, &target, pin, self.tx.clone()) {
+        let pw = (!self.password_input.is_empty()).then(|| self.password_input.clone());
+        match procs::spawn_viewer(&self.cfg, &target, pin, pw, self.tx.clone()) {
             Ok(h) => {
                 self.viewer_child = Some(h);
                 self.viewer = ViewerState::Connecting;

@@ -1,5 +1,6 @@
 mod audio;
 mod decode;
+mod record;
 mod session;
 mod window;
 
@@ -28,6 +29,7 @@ pub struct Options {
     pub fullscreen: bool,
     pub clipboard: bool,
     pub audio: bool,
+    pub record: bool,
     /// Decode without a window for `seconds`, then exit (tests).
     pub headless_seconds: Option<u64>,
     /// External stop signal (e.g. parent GUI closing stdin).
@@ -59,7 +61,10 @@ pub fn run(
     })?;
 
     session.wait_accept(&*emit)?;
-    // Forward commands (such as chat and file sends) from parent GUI into the active session.
+    if opts.record {
+        session.toggle_record(&*emit);
+    }
+    // Forward commands (such as chat, file sends, and recording) from parent GUI into the active session.
     let s_cmd = session.clone();
     let emit_cmd = emit.clone();
     std::thread::Builder::new().name("viewer-cmd".into()).spawn(move || {
@@ -70,6 +75,9 @@ pub fn run(
             match cmd {
                 ViewerCommand::Chat { text } => s_cmd.send_chat(text),
                 ViewerCommand::SendFile { path } => s_cmd.send_file(std::path::Path::new(&path), &*emit_cmd),
+                ViewerCommand::ToggleRecord => {
+                    s_cmd.toggle_record(&*emit_cmd);
+                }
             }
         }
     })?;

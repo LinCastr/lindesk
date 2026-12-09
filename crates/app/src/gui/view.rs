@@ -428,15 +428,18 @@ impl App {
     }
 
     fn session_card(&self, c: Color, title: String, sub: String, x: Tx) -> Element<'_, Msg> {
-        card(
-            row![
-                dot(c),
-                column![text(title).size(18).font(t::SEMIBOLD), text(sub).size(14).color(t::MUTED)].spacing(2).width(Length::Fill),
-                btn(x.disconnect(), Some(Msg::Disconnect), t::danger)
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center),
-        )
+        let mut r = row![
+            dot(c),
+            column![text(title).size(18).font(t::SEMIBOLD), text(sub).size(14).color(t::MUTED)].spacing(2).width(Length::Fill),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        if matches!(self.viewer, ViewerState::Connected { .. }) {
+            let rec_label = if self.viewer_recording { x.rec_stop() } else { x.rec_start() };
+            r = r.push(btn(rec_label, Some(Msg::ToggleRecord), t::secondary));
+        }
+        r = r.push(btn(x.disconnect(), Some(Msg::Disconnect), t::danger));
+        card(r)
     }
 
     fn settings_page(&self, x: Tx) -> Element<'_, Msg> {

@@ -50,6 +50,7 @@ struct App {
     /// Present 1:1 pixel ratio (centered, cropped if larger) instead of fit-to-window.
     original_size: bool,
     muted: bool,
+    recording: bool,
     modifiers: winit::keyboard::ModifiersState,
     base_title: String,
 }
@@ -135,6 +136,9 @@ impl App {
             }
             if self.muted {
                 title.push_str(" [muted]");
+            }
+            if self.recording {
+                title.push_str(" [REC]");
             }
             w.set_title(&title);
         }
@@ -328,6 +332,11 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             return;
                         }
+                        PhysicalKey::Code(KeyCode::KeyR) => {
+                            self.recording = self.session.toggle_record(&|_| {});
+                            self.update_title();
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -371,6 +380,7 @@ pub fn run(
         input_paused: false,
         original_size: false,
         muted: false,
+        recording: false,
         modifiers: winit::keyboard::ModifiersState::empty(),
         base_title: "lindesk".into(),
     };

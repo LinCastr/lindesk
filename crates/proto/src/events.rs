@@ -39,6 +39,8 @@ pub enum ViewerEvent {
     Chat { text: String },
     /// Progress update for a file being sent or received.
     FileProgress { name: String, transferred: u64, total: u64, outgoing: bool, saved_to: Option<String> },
+    /// Local session recording started or stopped.
+    Recording { active: bool, path: Option<String> },
     Reconnecting,
     Closed,
     Error { message: String },
@@ -80,6 +82,7 @@ pub enum HostCommand {
 pub enum ViewerCommand {
     Chat { text: String },
     SendFile { path: String },
+    ToggleRecord,
 }
 
 pub fn to_line<T: Serialize>(ev: &T) -> String {

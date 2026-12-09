@@ -64,6 +64,10 @@ impl Tx {
     pub fn file_send(self) -> &'static str { self.p("Enviar arquivo", "Send file") }
     pub fn file_sent(self, name: &str) -> String { match self.0 { Lang::Pt => format!("Arquivo enviado: {name}"), Lang::En => format!("File sent: {name}") } }
     pub fn file_received(self, name: &str, path: &str) -> String { match self.0 { Lang::Pt => format!("Arquivo recebido: {name} → {path}"), Lang::En => format!("File received: {name} → {path}") } }
+    pub fn rec_start(self) -> &'static str { self.p("Gravar", "Record") }
+    pub fn rec_stop(self) -> &'static str { self.p("Parar gravação", "Stop recording") }
+    pub fn rec_started(self, path: &str) -> String { match self.0 { Lang::Pt => format!("Gravando sessão em {path}"), Lang::En => format!("Recording session to {path}") } }
+    pub fn rec_saved(self, path: &str) -> String { match self.0 { Lang::Pt => format!("Gravação salva em {path}"), Lang::En => format!("Recording saved to {path}") } }
     pub fn first_time_hint(self) -> &'static str { self.p("Na primeira vez, o sistema pergunta qual tela ou janela compartilhar e lembra da escolha.", "The first time, your system asks which screen or window to share. It remembers your choice.") }
     pub fn id_title(self) -> &'static str { self.p("Seu ID", "Your ID") }
     pub fn id_hint(self) -> &'static str { self.p("Passe este ID para quem vai conectar. Você aprova cada pessoa antes de ela entrar.", "Give this ID to whoever will connect. You approve each person before they get in.") }

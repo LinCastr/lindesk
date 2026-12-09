@@ -93,6 +93,7 @@ pub struct App {
     viewer_chat: Vec<(String, String)>,
     viewer_chat_input: String,
     viewer_file_input: String,
+    viewer_recording: bool,
     renaming_recent: Option<(usize, String)>,
 }
 
@@ -144,6 +145,7 @@ pub enum Msg {
     SendViewerChat,
     ViewerFileInput(String),
     SendViewerFile,
+    ToggleRecord,
     DismissNotice,
 }
 
@@ -226,6 +228,7 @@ impl App {
                 viewer_chat: Vec::new(),
                 viewer_chat_input: String::new(),
                 viewer_file_input: String::new(),
+                viewer_recording: false,
                 renaming_recent: None,
             },
             Task::none(),
@@ -509,6 +512,11 @@ impl App {
                     }
                 }
             }
+            Msg::ToggleRecord => {
+                if let Some(v) = self.viewer_child.as_mut() {
+                    v.send_cmd(&ViewerCommand::ToggleRecord);
+                }
+            }
             Msg::DismissNotice => self.notice = None,
         }
         Task::none()
@@ -636,6 +644,14 @@ impl App {
                     ViewerEvent::Connecting | ViewerEvent::Denied => {}
                     ViewerEvent::Closed => {
                         self.viewer_chat.clear();
+                        self.viewer_recording = false;
+                    }
+                    ViewerEvent::Recording { active, path } => {
+                        self.viewer_recording = active;
+                        if let Some(p) = path {
+                            let msg = if active { self.tx().rec_started(&p) } else { self.tx().rec_saved(&p) };
+                            self.notice = Some((Kind2::Info, msg));
+                        }
                     }
                     ViewerEvent::Chat { text } => {
                         self.viewer_chat.push((self.tx().chat_remote().into(), text));

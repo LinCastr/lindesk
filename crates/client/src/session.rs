@@ -15,6 +15,7 @@ use socket2::{Domain, Socket, Type};
 
 use crate::audio::AudioPlayer;
 use crate::decode::Decode;
+use crate::record::Recorder;
 
 /// How long the host's owner has to answer (the host itself gives up at 60 s).
 const APPROVAL_WAIT: Duration = Duration::from_secs(70);
@@ -34,6 +35,7 @@ pub struct Session {
     chat_seq: AtomicU32,
     file_tx_id: AtomicU32,
     file_tx: Mutex<Option<FileSender>>,
+    recorder: Mutex<Option<Recorder>>,
     pub rtt_us: AtomicU64,
     last_video_us: AtomicU64,
     reconnecting: AtomicBool,
@@ -88,6 +90,7 @@ impl Session {
             chat_seq: AtomicU32::new(0),
             file_tx_id: AtomicU32::new(0),
             file_tx: Mutex::new(None),
+            recorder: Mutex::new(None),
             rtt_us: AtomicU64::new(0),
             last_video_us: AtomicU64::new(0),
             reconnecting: AtomicBool::new(false),
@@ -222,6 +225,31 @@ impl Session {
         }
     }
 
+    /// Starts or stops local H.264 session recording. Returns `(active, path)`.
+    pub fn toggle_record(&self, emit: &dyn Fn(ViewerEvent)) -> bool {
+        let mut guard = self.recorder.lock().unwrap();
+        if let Some(rec) = guard.take() {
+            let path = rec.finish().display().to_string();
+            emit(ViewerEvent::Recording { active: false, path: Some(path) });
+            false
+        } else {
+            match Recorder::start() {
+                Ok(rec) => {
+                    let path = rec.path().display().to_string();
+                    *guard = Some(rec);
+                    drop(guard);
+                    self.send(&Msg::RequestKeyframe);
+                    emit(ViewerEvent::Recording { active: true, path: Some(path) });
+                    true
+                }
+                Err(e) => {
+                    emit(ViewerEvent::Error { message: format!("Cannot start recording: {e:#}") });
+                    false
+                }
+            }
+        }
+    }
+
     fn now_us(&self) -> u64 {
         self.start.elapsed().as_micros() as u64
     }
@@ -275,6 +303,9 @@ impl Session {
                             me.last_video_us.store(me.now_us(), Ordering::Relaxed);
                             let out = re.push(shard);
                             if let Some(f) = out.frame {
+                                if let Some(rec) = me.recorder.lock().unwrap().as_mut() {
+                                    rec.push(&f.data, f.key);
+                                }
                                 decode.push(f.data);
                             }
                             if out.need_keyframe && last_req.elapsed() > Duration::from_millis(100) {

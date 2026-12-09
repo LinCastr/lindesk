@@ -81,6 +81,9 @@ struct ViewArgs {
     no_clipboard: bool,
     #[arg(long)]
     no_audio: bool,
+    /// Record incoming H.264 stream to disk immediately on connect.
+    #[arg(long)]
+    record: bool,
     #[arg(long)]
     json: bool,
     /// Decode without a window and exit after N seconds (tests).
@@ -263,6 +266,7 @@ fn run_view(a: ViewArgs) -> Result<()> {
             fullscreen: a.fullscreen,
             clipboard: !a.no_clipboard,
             audio: !a.no_audio,
+            record: a.record,
             headless_seconds: a.headless_seconds,
             stop,
         },

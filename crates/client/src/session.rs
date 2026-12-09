@@ -94,7 +94,7 @@ impl Session {
         let mut buf = vec![0u8; lindesk_proto::MAX_DATAGRAM];
         let mut told = false;
         let mut last_hello: Option<Instant> = None;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !self.stop.load(Ordering::Relaxed) {
             if last_hello.is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
                 // Message 3 may have been lost; the host ignores duplicates.
                 let _ = self.sock.send(&self.step3);
@@ -113,8 +113,16 @@ impl Session {
                     emit(ViewerEvent::Denied);
                     bail!("The other computer did not accept the connection.");
                 }
+                Msg::Bye => {
+                    self.stop.store(true, Ordering::Relaxed);
+                    bail!("The other computer closed the connection.");
+                }
                 _ => {}
             }
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            self.bye();
+            bail!("Connection cancelled.");
         }
         bail!("The other computer did not answer the request in time.")
     }
@@ -174,6 +182,11 @@ impl Session {
                             seen_lost = re.lost;
                         }
                         Msg::Pong(t) => me.rtt_us.store(me.now_us().saturating_sub(t), Ordering::Relaxed),
+                        Msg::Bye => {
+                            me.stop.store(true, Ordering::Relaxed);
+                            emit_rx(ViewerEvent::Closed);
+                            break;
+                        }
                         _ => {}
                     }
                 }

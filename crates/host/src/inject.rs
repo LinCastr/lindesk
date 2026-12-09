@@ -16,10 +16,57 @@ const BTN_FIRST: u16 = 0x110;
 const BTN_LAST: u16 = 0x11f;
 const KEY_MAX_KBD: u16 = 248;
 
+/// 64-packet sliding window to deduplicate reliable input events without
+/// dropping out-of-order UDP packets.
+#[derive(Default)]
+struct SeqWindow {
+    max: Option<u32>,
+    /// Bit `i` (0..64) is set if `max.wrapping_sub(i)` has been seen.
+    mask: u64,
+}
+
+impl SeqWindow {
+    /// Returns `true` if `seq` is new and should be applied, `false` if duplicate or too old.
+    fn accept(&mut self, seq: u32) -> bool {
+        let Some(max) = self.max else {
+            self.max = Some(seq);
+            self.mask = 1;
+            return true;
+        };
+        let ahead = seq.wrapping_sub(max);
+        if ahead == 0 {
+            return false;
+        }
+        if ahead < u32::MAX / 2 {
+            // Newer than max: advance window.
+            self.mask = if ahead >= 64 { 1 } else { (self.mask << ahead) | 1 };
+            self.max = Some(seq);
+            true
+        } else {
+            // Older than max: accept if within 64 packets and not seen yet.
+            let behind = max.wrapping_sub(seq);
+            if behind >= 64 {
+                return false;
+            }
+            let bit = 1u64 << behind;
+            if self.mask & bit != 0 {
+                return false;
+            }
+            self.mask |= bit;
+            true
+        }
+    }
+
+    fn reset(&mut self) {
+        self.max = None;
+        self.mask = 0;
+    }
+}
+
 pub struct Injector {
     kbd: VirtualDevice,
     ptr: VirtualDevice,
-    last_seq: Option<u32>,
+    seen: SeqWindow,
     held_keys: HashSet<u16>,
     held_btns: HashSet<u16>,
 }
@@ -52,19 +99,14 @@ impl Injector {
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X))?
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_Y))?
             .build()?;
-        Ok(Self { kbd, ptr, last_seq: None, held_keys: HashSet::new(), held_btns: HashSet::new() })
+        Ok(Self { kbd, ptr, seen: SeqWindow::default(), held_keys: HashSet::new(), held_btns: HashSet::new() })
     }
 
     /// `seq` dedups the redundant copies of key/button events.
     pub fn apply(&mut self, seq: u32, ev: InputEvent) {
         let reliable = matches!(ev, InputEvent::Button { .. } | InputEvent::Key { .. } | InputEvent::ReleaseAll);
-        if reliable {
-            if let Some(last) = self.last_seq {
-                if seq == last || seq.wrapping_sub(last) > u32::MAX / 2 {
-                    return;
-                }
-            }
-            self.last_seq = Some(seq);
+        if reliable && !self.seen.accept(seq) {
+            return;
         }
         let r = match ev {
             InputEvent::MouseAbs { x, y } => self.ptr.emit(&[
@@ -118,6 +160,28 @@ impl Injector {
         for c in btns {
             let _ = self.ptr.emit(&[Ev::new(EventType::KEY.0, c, 0)]);
         }
-        self.last_seq = None;
+        self.seen.reset();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SeqWindow;
+
+    #[test]
+    fn dedup_and_reordering() {
+        let mut w = SeqWindow::default();
+        assert!(w.accept(1));
+        assert!(!w.accept(1));
+        // Packet 3 arrives before 2: both must be accepted once, duplicates rejected.
+        assert!(w.accept(3));
+        assert!(w.accept(2));
+        assert!(!w.accept(2));
+        assert!(!w.accept(3));
+        // Far jump clears old window; very old seq is rejected.
+        assert!(w.accept(100));
+        assert!(!w.accept(10));
+        assert!(w.accept(99));
+        assert!(!w.accept(99));
     }
 }

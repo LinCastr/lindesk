@@ -6,7 +6,7 @@ pub use decode::Decoder;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -26,6 +26,8 @@ pub struct Options {
     pub fullscreen: bool,
     /// Decode without a window for `seconds`, then exit (tests).
     pub headless_seconds: Option<u64>,
+    /// External stop signal (e.g. parent GUI closing stdin).
+    pub stop: Arc<AtomicBool>,
 }
 
 /// Connects, waits for the host's owner to accept, then opens the viewer and
@@ -34,6 +36,20 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
     let emit: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::new(emit);
     emit(ViewerEvent::Connecting);
     let session = Session::connect(opts.host, &opts.identity, opts.name.clone(), opts.pinned, &*emit)?;
+    let ext_stop = opts.stop;
+    // Propagate external stop signal into the session even during wait_accept.
+    let s_watch = session.clone();
+    let stop_watch = ext_stop.clone();
+    std::thread::Builder::new().name("stop-watch".into()).spawn(move || {
+        while !s_watch.stop.load(Ordering::Relaxed) {
+            if stop_watch.load(Ordering::Relaxed) {
+                s_watch.bye();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    })?;
+
     session.wait_accept(&*emit)?;
     let latest: Latest = Arc::new(Mutex::new(Picture::default()));
 
@@ -44,7 +60,10 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
             f.fetch_add(1, Ordering::Relaxed);
         })?);
         session.run(decode, emit.clone());
-        std::thread::sleep(Duration::from_secs(secs));
+        let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < deadline && !session.stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         session.bye();
         anyhow::ensure!(frames.load(Ordering::Relaxed) > 0, "no frames decoded");
         return Ok(());
@@ -54,12 +73,22 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
     let l2 = latest.clone();
     let emit2 = emit.clone();
     let verification = session.verification();
-    let result = window::run(session, latest, opts.fullscreen, move |proxy| {
+    let closed_emitted = Arc::new(AtomicBool::new(false));
+    let closed_flag = closed_emitted.clone();
+    let result = window::run(session.clone(), latest, opts.fullscreen, move |proxy| {
         let p2 = proxy.clone();
+        let p_stop = proxy.clone();
         let decode = Decode::new(opts.decoder, l2, move || {
             let _ = proxy.send_event(window::UserEvent::Frame);
-        })
-        .expect("decoder");
+        })?;
+        // Close the window promptly if stopped externally (e.g. GUI Disconnect button).
+        let s_quit = s2.clone();
+        std::thread::Builder::new().name("quit-watch".into()).spawn(move || {
+            while !s_quit.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = p_stop.send_event(window::UserEvent::Quit);
+        })?;
         // Stats also go to the window title, the only HUD for now.
         let wrapped: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::new(move |ev| {
             match &ev {
@@ -69,12 +98,19 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
                 ViewerEvent::Error { .. } => {
                     let _ = p2.send_event(window::UserEvent::Quit);
                 }
+                ViewerEvent::Closed => {
+                    closed_flag.store(true, Ordering::Relaxed);
+                    let _ = p2.send_event(window::UserEvent::Quit);
+                }
                 _ => {}
             }
             emit2(ev);
         });
         s2.run(Arc::new(decode), wrapped);
+        Ok(())
     });
-    emit(ViewerEvent::Closed);
+    if !closed_emitted.load(Ordering::Relaxed) {
+        emit(ViewerEvent::Closed);
+    }
     result
 }

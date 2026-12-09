@@ -20,6 +20,9 @@ pub struct Portal {
 }
 
 fn token_file() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("LINDESK_CONFIG_DIR") {
+        return Some(std::path::PathBuf::from(d).join("screen-token"));
+    }
     Some(directories::ProjectDirs::from("", "", "lindesk")?.config_dir().join("screen-token"))
 }
 
@@ -31,6 +34,19 @@ pub fn forget_choice() {
 
 /// Opens the session. Shows the compositor's picker only without a saved choice.
 pub fn open(cursor: bool) -> Result<Portal> {
+    let saved = token_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    match open_with_token(cursor, saved.as_deref()) {
+        Ok(p) => Ok(p),
+        Err(e) if saved.is_some() => {
+            log::warn!("saved screen restore token failed ({e:#}); clearing token and retrying");
+            forget_choice();
+            open_with_token(cursor, None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn open_with_token(cursor: bool, token: Option<&str>) -> Result<Portal> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -40,7 +56,6 @@ pub fn open(cursor: bool) -> Result<Portal> {
     let (session, node, fd) = rt.block_on(async {
         let proxy = Screencast::new().await.context("ScreenCast portal (is xdg-desktop-portal running?)")?;
         let session = proxy.create_session(Default::default()).await.context("create session")?;
-        let token = token_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string());
         let kinds: BitFlags<SourceType> = SourceType::Monitor | SourceType::Window;
         proxy
             .select_sources(
@@ -50,7 +65,7 @@ pub fn open(cursor: bool) -> Result<Portal> {
                     .set_multiple(false)
                     .set_cursor_mode(if cursor { CursorMode::Embedded } else { CursorMode::Hidden })
                     .set_persist_mode(PersistMode::ExplicitlyRevoked)
-                    .set_restore_token(token.as_deref().filter(|t| !t.is_empty())),
+                    .set_restore_token(token),
             )
             .await
             .context("select sources")?

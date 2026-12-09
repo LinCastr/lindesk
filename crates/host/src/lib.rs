@@ -97,8 +97,13 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut calm = 0u32;
 
     // Ends the current client (if any) and goes back to waiting.
-    let hang_up = |state: &mut State, inj: Option<&mut inject::Injector>, reason: &str| {
+    let hang_up = |state: &mut State, inj: Option<&mut inject::Injector>, reason: &str, notify_peer: bool| {
         if !matches!(state, State::Idle) {
+            if notify_peer {
+                for _ in 0..3 {
+                    net.send(&Msg::Bye);
+                }
+            }
             emit(HostEvent::ClientLeft { reason: reason.into() });
         }
         streamer.stop();
@@ -131,14 +136,14 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         for _ in 0..3 {
                             net.send(&Msg::Status(2));
                         }
-                        hang_up(&mut state, injector.as_mut(), "rejected");
+                        hang_up(&mut state, injector.as_mut(), "rejected", false);
                     }
                 }
                 HostCommand::Untrust { key } => {
                     if let Ok(k) = lindesk_proto::session::from_hex32(&key) {
                         trusted.remove(&k);
                         if net.remote_static() == Some(k) && !matches!(state, State::Idle) {
-                            hang_up(&mut state, injector.as_mut(), "removed from trusted");
+                            hang_up(&mut state, injector.as_mut(), "removed from trusted", true);
                         }
                     }
                 }
@@ -157,7 +162,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             }
             Rx::Msg(msg, from) => match (&mut state, msg) {
                 (_, Msg::Ping(t)) => net.send(&Msg::Pong(t)),
-                (_, Msg::Bye) => hang_up(&mut state, injector.as_mut(), "disconnected"),
+                (_, Msg::Bye) => hang_up(&mut state, injector.as_mut(), "disconnected", false),
                 (State::Idle, Msg::Hello { version, name }) => {
                     let Some(key) = net.remote_static() else { continue };
                     if version != VERSION {
@@ -225,7 +230,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     for _ in 0..3 {
                         net.send(&Msg::Status(2));
                     }
-                    hang_up(&mut state, injector.as_mut(), "no answer");
+                    hang_up(&mut state, injector.as_mut(), "no answer", false);
                 } else if last_ping.elapsed() >= Duration::from_secs(1) {
                     *last_ping = Instant::now();
                     net.send(&Msg::Status(0));
@@ -233,7 +238,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             }
             State::Active => {
                 if net.idle() > SESSION_TIMEOUT {
-                    hang_up(&mut state, injector.as_mut(), "timed out");
+                    hang_up(&mut state, injector.as_mut(), "timed out", false);
                     kbps = opts.bitrate;
                 } else if last_stats.elapsed() >= Duration::from_secs(1) {
                     last_stats = Instant::now();
@@ -251,12 +256,14 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             }
         }
     }
-    hang_up(&mut state, injector.as_mut(), "stopped");
+    hang_up(&mut state, injector.as_mut(), "stopped", true);
     Ok(())
 }
 
 fn activate(net: &Net, streamer: &Streamer, emit: &impl Fn(HostEvent), name: String, key: &[u8; 32]) {
-    net.send(&Msg::Status(1));
+    for _ in 0..3 {
+        net.send(&Msg::Status(1));
+    }
     if let Err(e) = streamer.start() {
         emit(HostEvent::Error { message: format!("cannot start streaming: {e:#}") });
     }

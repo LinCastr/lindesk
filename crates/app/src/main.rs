@@ -220,6 +220,22 @@ fn run_view(a: ViewArgs) -> Result<()> {
             other => eprintln!("{other:?}"),
         }
     };
+    let stop = Arc::new(AtomicBool::new(false));
+    if json && a.headless_seconds.is_none() {
+        // Parent GUI closes stdin to ask the viewer to disconnect cleanly.
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 64];
+            let mut stdin = std::io::stdin().lock();
+            while let Ok(n) = stdin.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+            s.store(true, Ordering::Relaxed);
+        });
+    }
     let result = lindesk_viewer::run(
         lindesk_viewer::Options {
             host,
@@ -229,6 +245,7 @@ fn run_view(a: ViewArgs) -> Result<()> {
             decoder: parse_decoder(&a.decoder)?,
             fullscreen: a.fullscreen,
             headless_seconds: a.headless_seconds,
+            stop,
         },
         emit,
     );

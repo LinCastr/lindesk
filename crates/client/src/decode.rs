@@ -33,14 +33,13 @@ fn has(f: &str) -> bool {
     gst::ElementFactory::find(f).is_some()
 }
 
-fn pick(want: Decoder) -> Result<&'static str> {
+fn candidates(want: Decoder) -> Vec<&'static str> {
     let order: &[(Decoder, &str)] = &[(Decoder::Va, "vah264dec"), (Decoder::Nv, "nvh264dec"), (Decoder::Sw, "avdec_h264")];
-    for (d, f) in order {
-        if (want == Decoder::Auto || want == *d) && has(f) {
-            return Ok(f);
-        }
-    }
-    bail!("no usable H.264 decoder ({want:?})")
+    order
+        .iter()
+        .filter(|(d, f)| (want == Decoder::Auto || want == *d) && has(f))
+        .map(|(_, f)| *f)
+        .collect()
 }
 
 pub struct Decode {
@@ -52,8 +51,28 @@ impl Decode {
     /// `on_frame` fires (from a streaming thread) after each new picture is stored.
     pub fn new(want: Decoder, latest: Latest, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         gst::init().context("gstreamer init")?;
-        let dec = pick(want)?;
-        log::info!("decoder: {dec}");
+        let decs = candidates(want);
+        if decs.is_empty() {
+            bail!("no usable H.264 decoder ({want:?})");
+        }
+        let on_frame: Arc<dyn Fn() + Send + Sync> = Arc::new(on_frame);
+        let mut last_err = None;
+        for dec in decs {
+            match Self::try_start(dec, latest.clone(), on_frame.clone()) {
+                Ok(d) => {
+                    log::info!("decoder: {dec}");
+                    return Ok(d);
+                }
+                Err(e) => {
+                    log::warn!("decoder {dec} failed to start, trying fallback: {e:#}");
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no usable H.264 decoder ({want:?})")))
+    }
+
+    fn try_start(dec: &str, latest: Latest, on_frame: Arc<dyn Fn() + Send + Sync>) -> Result<Self> {
         let desc = format!(
             "appsrc name=src is-live=true format=time do-timestamp=true max-bytes=2000000 \
              leaky-type=upstream caps=video/x-h264,stream-format=byte-stream,alignment=au ! \
@@ -94,7 +113,10 @@ impl Decode {
                 })
                 .build(),
         );
-        pipeline.set_state(gst::State::Playing).context("start decoder")?;
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(anyhow::Error::from(e).context(format!("start decoder {dec}")));
+        }
         Ok(Self { pipeline, src })
     }
 

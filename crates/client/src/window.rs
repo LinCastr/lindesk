@@ -37,6 +37,7 @@ struct App {
     ctx: Option<softbuffer::Context<Rc<Window>>>,
     shown: u64,
     cursor: (f64, f64),
+    scroll_accum: (f32, f32),
 }
 
 /// Destination rectangle of the picture inside the window (aspect preserved).
@@ -170,10 +171,20 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => (x, y),
-                    MouseScrollDelta::PixelDelta(p) => (p.x as f32 / 40.0, p.y as f32 / 40.0),
+                    MouseScrollDelta::LineDelta(x, y) => (x.round() as i16, y.round() as i16),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        self.scroll_accum.0 += p.x as f32 / 40.0;
+                        self.scroll_accum.1 += p.y as f32 / 40.0;
+                        let ix = self.scroll_accum.0.trunc() as i16;
+                        let iy = self.scroll_accum.1.trunc() as i16;
+                        self.scroll_accum.0 -= ix as f32;
+                        self.scroll_accum.1 -= iy as f32;
+                        (ix, iy)
+                    }
                 };
-                self.session.input(InputEvent::Wheel { dx: dx.round() as i16, dy: dy.round() as i16 });
+                if dx != 0 || dy != 0 {
+                    self.session.input(InputEvent::Wheel { dx, dy });
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 // F11 is local: toggle fullscreen instead of forwarding.
@@ -200,10 +211,25 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
-pub fn run(session: Arc<Session>, latest: Latest, fullscreen: bool, build: impl FnOnce(winit::event_loop::EventLoopProxy<UserEvent>)) -> anyhow::Result<()> {
+pub fn run(
+    session: Arc<Session>,
+    latest: Latest,
+    fullscreen: bool,
+    build: impl FnOnce(winit::event_loop::EventLoopProxy<UserEvent>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let el = EventLoop::<UserEvent>::with_user_event().build()?;
-    build(el.create_proxy());
-    let mut app = App { session, latest, fullscreen, window: None, surface: None, ctx: None, shown: 0, cursor: (0.0, 0.0) };
+    build(el.create_proxy())?;
+    let mut app = App {
+        session,
+        latest,
+        fullscreen,
+        window: None,
+        surface: None,
+        ctx: None,
+        shown: 0,
+        cursor: (0.0, 0.0),
+        scroll_accum: (0.0, 0.0),
+    };
     el.run_app(&mut app)?;
     Ok(())
 }

@@ -6,12 +6,13 @@ mod window;
 pub use decode::Decoder;
 
 use std::net::SocketAddr;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
-use lindesk_proto::events::ViewerEvent;
+use lindesk_proto::events::{ViewerCommand, ViewerEvent};
 
 use decode::{Decode, Latest, Picture};
 use session::Session;
@@ -35,7 +36,11 @@ pub struct Options {
 
 /// Connects, waits for the host's owner to accept, then opens the viewer and
 /// blocks until the window closes.
-pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) -> Result<()> {
+pub fn run(
+    opts: Options,
+    commands: Receiver<ViewerCommand>,
+    emit: impl Fn(ViewerEvent) + Send + Sync + 'static,
+) -> Result<()> {
     let emit: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::new(emit);
     emit(ViewerEvent::Connecting);
     let session = Session::connect(opts.host, &opts.identity, opts.name.clone(), opts.pinned, &*emit)?;
@@ -54,6 +59,18 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
     })?;
 
     session.wait_accept(&*emit)?;
+    // Forward commands (such as chat) from parent GUI into the active session.
+    let s_cmd = session.clone();
+    std::thread::Builder::new().name("viewer-cmd".into()).spawn(move || {
+        while let Ok(cmd) = commands.recv() {
+            if s_cmd.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match cmd {
+                ViewerCommand::Chat { text } => s_cmd.send_chat(text),
+            }
+        }
+    })?;
     let latest: Latest = Arc::new(Mutex::new(Picture::default()));
 
     if let Some(secs) = opts.headless_seconds {

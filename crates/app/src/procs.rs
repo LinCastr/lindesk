@@ -33,12 +33,17 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Sends one command line to the child (host only).
-    pub fn command(&mut self, cmd: &HostCommand) {
+    /// Sends one command line to the child (host or viewer).
+    pub fn send_cmd<C: serde::Serialize>(&mut self, cmd: &C) {
         if let Some(i) = self.stdin.as_mut() {
             let _ = writeln!(i, "{}", to_line(cmd));
             let _ = i.flush();
         }
+    }
+
+    /// Sends one command line to the child (host only).
+    pub fn command(&mut self, cmd: &HostCommand) {
+        self.send_cmd(cmd);
     }
 
     /// Ask politely (stdin EOF); if it is still alive after a grace period, kill it.

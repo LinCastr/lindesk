@@ -54,7 +54,7 @@ enum State {
     Idle,
     /// Waiting for the owner's answer.
     Pending { name: String, since: Instant, last_ping: Instant },
-    Active { allow_input: bool, allow_clipboard: bool },
+    Active { name: String, allow_input: bool, allow_clipboard: bool },
 }
 
 /// Runs the host until `stop` is set. Blocks.
@@ -102,6 +102,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut clip_rx = ClipboardReassembler::default();
     let mut clip_last = String::new();
     let mut clip_seq = 0u32;
+    let mut chat_tx_seq = 0u32;
+    let mut chat_rx_last: Option<u32> = None;
     let mut kbps = opts.bitrate;
     let mut calm = 0u32;
 
@@ -143,9 +145,11 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                                 }
                             }
                             clip_rx = ClipboardReassembler::default();
+                            chat_rx_last = None;
                             let eff_clip = opts.clipboard && allow_clipboard;
                             clip_last = if eff_clip { clipboard::read_text().unwrap_or_default() } else { String::new() };
                             state = State::Active {
+                                name,
                                 allow_input: opts.input && allow_input,
                                 allow_clipboard: eff_clip,
                             };
@@ -163,6 +167,16 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                 HostCommand::Disconnect => {
                     if matches!(state, State::Active { .. }) {
                         hang_up(&mut state, injector.as_mut(), "disconnected by host", true);
+                    }
+                }
+                HostCommand::Chat { text } => {
+                    let text = text.trim().to_string();
+                    if !text.is_empty() && matches!(state, State::Active { .. }) {
+                        chat_tx_seq = chat_tx_seq.wrapping_add(1);
+                        let m = Msg::Chat { seq: chat_tx_seq, text };
+                        for _ in 0..3 {
+                            net.send(&m);
+                        }
                     }
                 }
                 HostCommand::Untrust { key } => {
@@ -209,8 +223,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                             }
                         }
                         clip_rx = ClipboardReassembler::default();
+                        chat_rx_last = None;
                         clip_last = if opts.clipboard { clipboard::read_text().unwrap_or_default() } else { String::new() };
-                        state = State::Active { allow_input: opts.input, allow_clipboard: opts.clipboard };
+                        state = State::Active { name, allow_input: opts.input, allow_clipboard: opts.clipboard };
                     } else {
                         emit(HostEvent::ConnectRequest {
                             name: name.clone(),
@@ -260,6 +275,13 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                             clip_last = text.clone();
                             clipboard::write_text(&text);
                         }
+                    }
+                }
+                (State::Active { name, .. }, Msg::Chat { seq, text }) => {
+                    let is_new = chat_rx_last.is_none_or(|last| seq != last && seq.wrapping_sub(last) < u32::MAX / 2);
+                    if is_new && !text.is_empty() {
+                        chat_rx_last = Some(seq);
+                        emit(HostEvent::Chat { from: name.clone(), text });
                     }
                 }
                 _ => {}

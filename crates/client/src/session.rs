@@ -27,6 +27,7 @@ pub struct Session {
     step3: Vec<u8>,
     name: String,
     seq: AtomicU32,
+    chat_seq: AtomicU32,
     pub rtt_us: AtomicU64,
     last_video_us: AtomicU64,
     pub stop: AtomicBool,
@@ -74,6 +75,7 @@ impl Session {
             step3,
             name,
             seq: AtomicU32::new(1),
+            chat_seq: AtomicU32::new(0),
             rtt_us: AtomicU64::new(0),
             last_video_us: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -141,6 +143,18 @@ impl Session {
         }
     }
 
+    pub fn send_chat(&self, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let seq = self.chat_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let m = Msg::Chat { seq, text };
+        for _ in 0..3 {
+            self.send(&m);
+        }
+    }
+
     fn now_us(&self) -> u64 {
         self.start.elapsed().as_micros() as u64
     }
@@ -169,6 +183,7 @@ impl Session {
             .spawn(move || {
                 let mut re = Reassembler::default();
                 let mut clip_re = ClipboardReassembler::default();
+                let mut chat_rx_last: Option<u32> = None;
                 let mut buf = vec![0u8; lindesk_proto::MAX_DATAGRAM];
                 let mut last_req = Instant::now() - Duration::from_secs(1);
                 let (mut seen_ok, mut seen_lost) = (0u32, 0u32);
@@ -209,6 +224,13 @@ impl Session {
                         Msg::Audio { data, .. } => {
                             if let Some(a) = &audio {
                                 a.push(data);
+                            }
+                        }
+                        Msg::Chat { seq, text } => {
+                            let is_new = chat_rx_last.is_none_or(|last| seq != last && seq.wrapping_sub(last) < u32::MAX / 2);
+                            if is_new && !text.is_empty() {
+                                chat_rx_last = Some(seq);
+                                emit_rx(ViewerEvent::Chat { text });
                             }
                         }
                         Msg::Pong(t) => me.rtt_us.store(me.now_us().saturating_sub(t), Ordering::Relaxed),

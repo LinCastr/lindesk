@@ -299,6 +299,9 @@ impl App {
             page = page.push(self.missing_banner(x));
         }
         page = page.push(status);
+        if connected {
+            page = page.push(chat_card(x, &self.host_chat, &self.host_chat_input, Msg::HostChatInput, Msg::SendHostChat));
+        }
         if !running {
             page = page.push(hint(x.first_time_hint()));
         }
@@ -365,6 +368,9 @@ impl App {
         page = page.push(entry);
         if let Some(s) = session {
             page = page.push(s);
+        }
+        if matches!(self.viewer, ViewerState::Connected { .. }) {
+            page = page.push(chat_card(x, &self.viewer_chat, &self.viewer_chat_input, Msg::ViewerChatInput, Msg::SendViewerChat));
         }
         page.push(card(recents)).into()
     }
@@ -451,4 +457,37 @@ impl App {
         );
         column![heading(x.set_title(), x.set_sub()), general, sharing, card(trusted), viewing, updates].spacing(20).into()
     }
+}
+
+fn chat_card<'a>(
+    x: Tx,
+    messages: &'a [(String, String)],
+    input_val: &'a str,
+    on_input: fn(String) -> Msg,
+    on_send: Msg,
+) -> Element<'a, Msg> {
+    let mut list = Column::new().spacing(6);
+    for (from, body) in messages.iter().rev().take(8).rev() {
+        list = list.push(
+            row![
+                text(format!("{from}:")).size(13).font(t::SEMIBOLD).color(t::ACCENT),
+                text(body).size(13).width(Length::Fill),
+            ]
+            .spacing(6),
+        );
+    }
+    let can_send = !input_val.trim().is_empty();
+    let field = text_input(x.chat_placeholder(), input_val)
+        .on_input(on_input)
+        .on_submit_maybe(can_send.then_some(on_send.clone()))
+        .padding([8, 12])
+        .size(14)
+        .style(t::field);
+    let send = btn(x.chat_send(), can_send.then_some(on_send), t::primary);
+    let mut body = Column::new().spacing(10).push(card_title(x.chat_title()));
+    if !messages.is_empty() {
+        body = body.push(list);
+    }
+    body = body.push(row![field, send].spacing(8).align_y(Alignment::Center));
+    card(body)
 }

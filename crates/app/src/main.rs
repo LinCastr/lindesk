@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use lindesk_proto::events::{HostCommand, HostEvent, ViewerEvent, to_line};
+use lindesk_proto::events::{HostCommand, HostEvent, ViewerCommand, ViewerEvent, to_line};
 use lindesk_proto::session::from_hex32;
 use lindesk_proto::id;
 
@@ -231,19 +231,26 @@ fn run_view(a: ViewArgs) -> Result<()> {
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<ViewerCommand>();
     if json && a.headless_seconds.is_none() {
-        // Parent GUI closes stdin to ask the viewer to disconnect cleanly.
+        // Parent GUI sends JSON commands on stdin and closes stdin to disconnect cleanly.
         let s = stop.clone();
         std::thread::spawn(move || {
-            use std::io::Read;
-            let mut buf = [0u8; 64];
-            let mut stdin = std::io::stdin().lock();
-            while let Ok(n) = stdin.read(&mut buf) {
-                if n == 0 {
-                    break;
+            for line in std::io::stdin().lines().map_while(|l| l.ok()) {
+                if let Some(cmd) = lindesk_proto::events::from_line::<ViewerCommand>(&line) {
+                    let _ = cmd_tx.send(cmd);
                 }
             }
             s.store(true, Ordering::Relaxed);
+        });
+    } else if json {
+        // Headless JSON tests may send commands on stdin, but closing stdin should not cut headless_seconds short.
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(|l| l.ok()) {
+                if let Some(cmd) = lindesk_proto::events::from_line::<ViewerCommand>(&line) {
+                    let _ = cmd_tx.send(cmd);
+                }
+            }
         });
     }
     let result = lindesk_viewer::run(
@@ -259,6 +266,7 @@ fn run_view(a: ViewArgs) -> Result<()> {
             headless_seconds: a.headless_seconds,
             stop,
         },
+        cmd_rx,
         emit,
     );
     if let Err(e) = &result {

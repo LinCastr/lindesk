@@ -16,6 +16,8 @@ pub enum HostEvent {
     ClientLeft { reason: String },
     /// Once per second while a client is connected.
     Stats { fps: u32, kbps: u32, fec_permille: u32 },
+    /// Chat message received from the connected client.
+    Chat { from: String, text: String },
     Error { message: String },
 }
 
@@ -31,6 +33,8 @@ pub enum ViewerEvent {
     /// The owner said no.
     Denied,
     Stats { fps: u32, lost: u32, rtt_ms: f32 },
+    /// Chat message received from the host.
+    Chat { text: String },
     Reconnecting,
     Closed,
     Error { message: String },
@@ -57,8 +61,18 @@ pub enum HostCommand {
     Reject,
     /// Disconnect the active client without stopping the host.
     Disconnect,
+    /// Send an in-session chat message to the active client.
+    Chat { text: String },
     /// Forget a trusted computer (hex public key); disconnects it if connected now.
     Untrust { key: String },
+}
+
+/// Commands the window sends to the viewer process, one JSON line each on stdin.
+/// End of input means "disconnect".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum ViewerCommand {
+    Chat { text: String },
 }
 
 pub fn to_line<T: Serialize>(ev: &T) -> String {

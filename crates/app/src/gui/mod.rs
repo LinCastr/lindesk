@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use iced::{Subscription, Task};
-use lindesk_proto::events::{HostCommand, HostEvent, ViewerEvent};
+use lindesk_proto::events::{HostCommand, HostEvent, ViewerCommand, ViewerEvent};
 use lindesk_proto::id;
 
 use crate::config::{Config, Lang, Trusted};
@@ -86,6 +86,10 @@ pub struct App {
     update: UpdateState,
     copied_at: Option<Instant>,
     port_text: String,
+    host_chat: Vec<(String, String)>,
+    host_chat_input: String,
+    viewer_chat: Vec<(String, String)>,
+    viewer_chat_input: String,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +128,10 @@ pub enum Msg {
     InstallUpdate,
     ForgetScreen,
     RemoveTrusted(usize),
+    HostChatInput(String),
+    SendHostChat,
+    ViewerChatInput(String),
+    SendViewerChat,
     DismissNotice,
 }
 
@@ -200,6 +208,10 @@ impl App {
                 update,
                 copied_at: None,
                 port_text,
+                host_chat: Vec::new(),
+                host_chat_input: String::new(),
+                viewer_chat: Vec::new(),
+                viewer_chat_input: String::new(),
             },
             Task::none(),
         )
@@ -261,6 +273,8 @@ impl App {
                 }
                 self.host = HostState::Stopped;
                 self.request = None;
+                self.host_chat.clear();
+                self.host_chat_input.clear();
             }
             Msg::KickClient => {
                 if let Some(h) = self.host_child.as_mut() {
@@ -411,6 +425,34 @@ impl App {
                     }
                 }
             }
+            Msg::HostChatInput(s) => self.host_chat_input = s,
+            Msg::SendHostChat => {
+                let text = self.host_chat_input.trim().to_string();
+                if !text.is_empty() {
+                    if let Some(h) = self.host_child.as_mut() {
+                        h.command(&HostCommand::Chat { text: text.clone() });
+                        self.host_chat.push((self.tx().chat_you().into(), text));
+                        if self.host_chat.len() > 50 {
+                            self.host_chat.remove(0);
+                        }
+                        self.host_chat_input.clear();
+                    }
+                }
+            }
+            Msg::ViewerChatInput(s) => self.viewer_chat_input = s,
+            Msg::SendViewerChat => {
+                let text = self.viewer_chat_input.trim().to_string();
+                if !text.is_empty() {
+                    if let Some(v) = self.viewer_child.as_mut() {
+                        v.send_cmd(&ViewerCommand::Chat { text: text.clone() });
+                        self.viewer_chat.push((self.tx().chat_you().into(), text));
+                        if self.viewer_chat.len() > 50 {
+                            self.viewer_chat.remove(0);
+                        }
+                        self.viewer_chat_input.clear();
+                    }
+                }
+            }
             Msg::DismissNotice => self.notice = None,
         }
         Task::none()
@@ -483,10 +525,12 @@ impl App {
                     }
                     HostEvent::ClientConnected { name, .. } => {
                         self.request = None;
+                        self.host_chat.clear();
                         self.host = HostState::Connected { name, fps: 0, kbps: 0 };
                     }
                     HostEvent::ClientLeft { .. } => {
                         self.request = None;
+                        self.host_chat.clear();
                         if !matches!(self.host, HostState::Stopped) {
                             self.host = HostState::Waiting { encoder: "auto".into() };
                         }
@@ -500,6 +544,12 @@ impl App {
                     HostEvent::Stats { fps, kbps, .. } => {
                         if let HostState::Connected { fps: f, kbps: k, .. } = &mut self.host {
                             (*f, *k) = (fps, kbps);
+                        }
+                    }
+                    HostEvent::Chat { from, text } => {
+                        self.host_chat.push((from, text));
+                        if self.host_chat.len() > 50 {
+                            self.host_chat.remove(0);
                         }
                     }
                     HostEvent::Error { message } => {
@@ -517,7 +567,16 @@ impl App {
                     self.host = HostState::Stopped;
                 }
                 Bus::Viewer(ev) => match ev {
-                    ViewerEvent::Connecting | ViewerEvent::Closed | ViewerEvent::Denied => {}
+                    ViewerEvent::Connecting | ViewerEvent::Denied => {}
+                    ViewerEvent::Closed => {
+                        self.viewer_chat.clear();
+                    }
+                    ViewerEvent::Chat { text } => {
+                        self.viewer_chat.push((self.tx().chat_remote().into(), text));
+                        if self.viewer_chat.len() > 50 {
+                            self.viewer_chat.remove(0);
+                        }
+                    }
                     ViewerEvent::Waiting { verification } => self.viewer = ViewerState::Waiting { verification },
                     ViewerEvent::HostIdentity { key, .. } => {
                         // First visit: remember who this ID really is, so an impostor is caught next time.

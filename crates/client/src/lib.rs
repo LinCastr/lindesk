@@ -59,8 +59,9 @@ pub fn run(
     })?;
 
     session.wait_accept(&*emit)?;
-    // Forward commands (such as chat) from parent GUI into the active session.
+    // Forward commands (such as chat and file sends) from parent GUI into the active session.
     let s_cmd = session.clone();
+    let emit_cmd = emit.clone();
     std::thread::Builder::new().name("viewer-cmd".into()).spawn(move || {
         while let Ok(cmd) = commands.recv() {
             if s_cmd.stop.load(Ordering::Relaxed) {
@@ -68,6 +69,7 @@ pub fn run(
             }
             match cmd {
                 ViewerCommand::Chat { text } => s_cmd.send_chat(text),
+                ViewerCommand::SendFile { path } => s_cmd.send_file(std::path::Path::new(&path), &*emit_cmd),
             }
         }
     })?;

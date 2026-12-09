@@ -89,8 +89,10 @@ pub struct App {
     port_text: String,
     host_chat: Vec<(String, String)>,
     host_chat_input: String,
+    host_file_input: String,
     viewer_chat: Vec<(String, String)>,
     viewer_chat_input: String,
+    viewer_file_input: String,
     renaming_recent: Option<(usize, String)>,
 }
 
@@ -136,8 +138,12 @@ pub enum Msg {
     RemoveTrusted(usize),
     HostChatInput(String),
     SendHostChat,
+    HostFileInput(String),
+    SendHostFile,
     ViewerChatInput(String),
     SendViewerChat,
+    ViewerFileInput(String),
+    SendViewerFile,
     DismissNotice,
 }
 
@@ -216,8 +222,10 @@ impl App {
                 port_text,
                 host_chat: Vec::new(),
                 host_chat_input: String::new(),
+                host_file_input: String::new(),
                 viewer_chat: Vec::new(),
                 viewer_chat_input: String::new(),
+                viewer_file_input: String::new(),
                 renaming_recent: None,
             },
             Task::none(),
@@ -481,6 +489,26 @@ impl App {
                     }
                 }
             }
+            Msg::HostFileInput(s) => self.host_file_input = s,
+            Msg::SendHostFile => {
+                let path = self.host_file_input.trim().to_string();
+                if !path.is_empty() {
+                    if let Some(h) = self.host_child.as_mut() {
+                        h.command(&HostCommand::SendFile { path });
+                        self.host_file_input.clear();
+                    }
+                }
+            }
+            Msg::ViewerFileInput(s) => self.viewer_file_input = s,
+            Msg::SendViewerFile => {
+                let path = self.viewer_file_input.trim().to_string();
+                if !path.is_empty() {
+                    if let Some(v) = self.viewer_child.as_mut() {
+                        v.send_cmd(&ViewerCommand::SendFile { path });
+                        self.viewer_file_input.clear();
+                    }
+                }
+            }
             Msg::DismissNotice => self.notice = None,
         }
         Task::none()
@@ -580,6 +608,16 @@ impl App {
                             self.host_chat.remove(0);
                         }
                     }
+                    HostEvent::FileProgress { name, transferred, total, outgoing, saved_to } => {
+                        if transferred >= total {
+                            let msg = if outgoing {
+                                self.tx().file_sent(&name)
+                            } else {
+                                self.tx().file_received(&name, saved_to.as_deref().unwrap_or(""))
+                            };
+                            self.notice = Some((Kind2::Info, msg));
+                        }
+                    }
                     HostEvent::Error { message } => {
                         let m = self.tx().localize(&message);
                         self.fail(m);
@@ -603,6 +641,16 @@ impl App {
                         self.viewer_chat.push((self.tx().chat_remote().into(), text));
                         if self.viewer_chat.len() > 50 {
                             self.viewer_chat.remove(0);
+                        }
+                    }
+                    ViewerEvent::FileProgress { name, transferred, total, outgoing, saved_to } => {
+                        if transferred >= total {
+                            let msg = if outgoing {
+                                self.tx().file_sent(&name)
+                            } else {
+                                self.tx().file_received(&name, saved_to.as_deref().unwrap_or(""))
+                            };
+                            self.notice = Some((Kind2::Info, msg));
                         }
                     }
                     ViewerEvent::Waiting { verification } => self.viewer = ViewerState::Waiting { verification },

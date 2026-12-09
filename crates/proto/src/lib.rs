@@ -11,6 +11,7 @@
 
 pub mod clipboard;
 pub mod events;
+pub mod file_xfer;
 pub mod id;
 pub mod session;
 
@@ -82,6 +83,12 @@ pub enum Msg {
     Audio { seq: u32, data: Vec<u8> },
     /// In-session chat text message (sent reliably via seq dedup).
     Chat { seq: u32, text: String },
+    /// Begin a file transfer (see [`file_xfer`]).
+    FileStart { id: u32, size: u64, name: String },
+    /// One file data chunk at `offset`.
+    FileChunk { id: u32, offset: u64, data: Vec<u8> },
+    /// Cumulative ACK: receiver has written all bytes up to `next_offset`.
+    FileAck { id: u32, next_offset: u64 },
 }
 
 impl Msg {
@@ -167,6 +174,24 @@ impl Msg {
                 }
                 b.extend_from_slice(&text.as_bytes()[..end]);
             }
+            Msg::FileStart { id, size, name } => {
+                b.push(13);
+                b.extend_from_slice(&id.to_le_bytes());
+                b.extend_from_slice(&size.to_le_bytes());
+                let clean = file_xfer::sanitize_name(name);
+                b.extend_from_slice(clean.as_bytes());
+            }
+            Msg::FileChunk { id, offset, data } => {
+                b.push(14);
+                b.extend_from_slice(&id.to_le_bytes());
+                b.extend_from_slice(&offset.to_le_bytes());
+                b.extend_from_slice(&data[..data.len().min(file_xfer::FILE_CHUNK)]);
+            }
+            Msg::FileAck { id, next_offset } => {
+                b.push(15);
+                b.extend_from_slice(&id.to_le_bytes());
+                b.extend_from_slice(&next_offset.to_le_bytes());
+            }
         }
         b
     }
@@ -238,6 +263,21 @@ impl Msg {
                     .collect();
                 Msg::Chat { seq, text }
             }
+            13 => {
+                let id = u32_at(1)?;
+                let size = u64_at(5)?;
+                ensure!(size <= file_xfer::MAX_FILE_BYTES, "file too large");
+                let raw = String::from_utf8_lossy(p.get(13..).unwrap_or_default());
+                Msg::FileStart { id, size, name: file_xfer::sanitize_name(&raw) }
+            }
+            14 => {
+                let id = u32_at(1)?;
+                let offset = u64_at(5)?;
+                let data = p.get(13..).unwrap_or_default().to_vec();
+                ensure!(!data.is_empty() && data.len() <= file_xfer::FILE_CHUNK, "bad file chunk size");
+                Msg::FileChunk { id, offset, data }
+            }
+            15 => Msg::FileAck { id: u32_at(1)?, next_offset: u64_at(5)? },
             t => bail!("unknown message type {t}"),
         })
     }
@@ -463,6 +503,9 @@ mod tests {
             Msg::Clipboard { seq: 4, part: 0, total: 2, data: b"copied text".to_vec() },
             Msg::Audio { seq: 77, data: vec![0xaa, 0xbb, 0xcc] },
             Msg::Chat { seq: 12, text: "hello from chat!".into() },
+            Msg::FileStart { id: 1, size: 4096, name: "report.pdf".into() },
+            Msg::FileChunk { id: 1, offset: 1024, data: vec![1, 2, 3, 4] },
+            Msg::FileAck { id: 1, next_offset: 2048 },
         ] {
             assert_eq!(Msg::decode(&m.encode()).unwrap(), m);
         }

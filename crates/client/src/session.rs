@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use lindesk_proto::clipboard::{self, ClipboardReassembler};
 use lindesk_proto::events::ViewerEvent;
+use lindesk_proto::file_xfer::{FileReceiver, FileSender};
 use lindesk_proto::session::{fingerprint, handshake_step, key_hex};
 use lindesk_proto::{Identity, InputEvent, Initiator, Msg, Reassembler, VERSION};
 use socket2::{Domain, Socket, Type};
@@ -31,6 +32,8 @@ pub struct Session {
     name: String,
     seq: AtomicU32,
     chat_seq: AtomicU32,
+    file_tx_id: AtomicU32,
+    file_tx: Mutex<Option<FileSender>>,
     pub rtt_us: AtomicU64,
     last_video_us: AtomicU64,
     reconnecting: AtomicBool,
@@ -83,6 +86,8 @@ impl Session {
             name,
             seq: AtomicU32::new(1),
             chat_seq: AtomicU32::new(0),
+            file_tx_id: AtomicU32::new(0),
+            file_tx: Mutex::new(None),
             rtt_us: AtomicU64::new(0),
             last_video_us: AtomicU64::new(0),
             reconnecting: AtomicBool::new(false),
@@ -197,6 +202,26 @@ impl Session {
         }
     }
 
+    pub fn send_file(&self, path: &std::path::Path, emit: &dyn Fn(ViewerEvent)) {
+        let id = self.file_tx_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        match FileSender::open(id, path) {
+            Ok(mut s) => {
+                emit(ViewerEvent::FileProgress {
+                    name: s.name.clone(),
+                    transferred: 0,
+                    total: s.size,
+                    outgoing: true,
+                    saved_to: None,
+                });
+                for m in s.poll() {
+                    self.send(&m);
+                }
+                *self.file_tx.lock().unwrap() = Some(s);
+            }
+            Err(e) => emit(ViewerEvent::Error { message: format!("Cannot send file: {e:#}") }),
+        }
+    }
+
     fn now_us(&self) -> u64 {
         self.start.elapsed().as_micros() as u64
     }
@@ -225,6 +250,7 @@ impl Session {
             .spawn(move || {
                 let mut re = Reassembler::default();
                 let mut clip_re = ClipboardReassembler::default();
+                let mut file_rx: Option<FileReceiver> = None;
                 let mut chat_rx_last: Option<u32> = None;
                 let mut buf = vec![0u8; lindesk_proto::MAX_DATAGRAM];
                 let mut last_req = Instant::now() - Duration::from_secs(1);
@@ -281,6 +307,72 @@ impl Session {
                             if is_new && !text.is_empty() {
                                 chat_rx_last = Some(seq);
                                 emit_rx(ViewerEvent::Chat { text });
+                            }
+                        }
+                        Msg::FileStart { id, size, name } => {
+                            let already = file_rx.as_ref().is_some_and(|r| r.id == id);
+                            if already {
+                                if let Some(r) = &file_rx {
+                                    me.send(&r.ack());
+                                }
+                            } else {
+                                match FileReceiver::start(id, size, &name) {
+                                    Ok(r) => {
+                                        me.send(&r.ack());
+                                        emit_rx(ViewerEvent::FileProgress {
+                                            name: r.name.clone(),
+                                            transferred: r.received,
+                                            total: r.size,
+                                            outgoing: false,
+                                            saved_to: r.saved_path().map(|p| p.display().to_string()),
+                                        });
+                                        file_rx = if r.is_done() { None } else { Some(r) };
+                                    }
+                                    Err(e) => log::warn!("incoming file rejected: {e:#}"),
+                                }
+                            }
+                        }
+                        Msg::FileChunk { id, offset, data } => {
+                            if let Some(r) = file_rx.as_mut() {
+                                if let Ok(ack) = r.on_chunk(id, offset, &data) {
+                                    me.send(&ack);
+                                    if r.is_done() {
+                                        emit_rx(ViewerEvent::FileProgress {
+                                            name: r.name.clone(),
+                                            transferred: r.received,
+                                            total: r.size,
+                                            outgoing: false,
+                                            saved_to: r.saved_path().map(|p| p.display().to_string()),
+                                        });
+                                        file_rx = None;
+                                    }
+                                }
+                            }
+                        }
+                        Msg::FileAck { id, next_offset } => {
+                            let mut guard = me.file_tx.lock().unwrap();
+                            if let Some(s) = guard.as_mut() {
+                                if s.on_ack(id, next_offset) {
+                                    let pkts = s.poll();
+                                    let done = s.is_done();
+                                    let info = done.then(|| (s.name.clone(), s.acked(), s.size));
+                                    if done {
+                                        *guard = None;
+                                    }
+                                    drop(guard);
+                                    for m in pkts {
+                                        me.send(&m);
+                                    }
+                                    if let Some((name, transferred, total)) = info {
+                                        emit_rx(ViewerEvent::FileProgress {
+                                            name,
+                                            transferred,
+                                            total,
+                                            outgoing: true,
+                                            saved_to: None,
+                                        });
+                                    }
+                                }
                             }
                         }
                         Msg::Pong(t) => me.rtt_us.store(me.now_us().saturating_sub(t), Ordering::Relaxed),
@@ -346,6 +438,16 @@ impl Session {
                                         me.send(c);
                                     }
                                 }
+                            }
+                        }
+                    }
+                    {
+                        let mut guard = me.file_tx.lock().unwrap();
+                        if let Some(s) = guard.as_mut() {
+                            let pkts = s.poll();
+                            drop(guard);
+                            for m in pkts {
+                                me.send(&m);
                             }
                         }
                     }

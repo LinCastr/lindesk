@@ -300,7 +300,16 @@ impl App {
         }
         page = page.push(status);
         if connected {
-            page = page.push(chat_card(x, &self.host_chat, &self.host_chat_input, Msg::HostChatInput, Msg::SendHostChat));
+            page = page.push(session_tools_card(
+                x,
+                &self.host_chat,
+                &self.host_chat_input,
+                Msg::HostChatInput,
+                Msg::SendHostChat,
+                &self.host_file_input,
+                Msg::HostFileInput,
+                Msg::SendHostFile,
+            ));
         }
         if !running {
             page = page.push(hint(x.first_time_hint()));
@@ -404,7 +413,16 @@ impl App {
             page = page.push(s);
         }
         if matches!(self.viewer, ViewerState::Connected { .. }) {
-            page = page.push(chat_card(x, &self.viewer_chat, &self.viewer_chat_input, Msg::ViewerChatInput, Msg::SendViewerChat));
+            page = page.push(session_tools_card(
+                x,
+                &self.viewer_chat,
+                &self.viewer_chat_input,
+                Msg::ViewerChatInput,
+                Msg::SendViewerChat,
+                &self.viewer_file_input,
+                Msg::ViewerFileInput,
+                Msg::SendViewerFile,
+            ));
         }
         page.push(card(recents)).into()
     }
@@ -493,12 +511,15 @@ impl App {
     }
 }
 
-fn chat_card<'a>(
+fn session_tools_card<'a>(
     x: Tx,
     messages: &'a [(String, String)],
-    input_val: &'a str,
-    on_input: fn(String) -> Msg,
-    on_send: Msg,
+    chat_val: &'a str,
+    on_chat_input: fn(String) -> Msg,
+    on_chat_send: Msg,
+    file_val: &'a str,
+    on_file_input: fn(String) -> Msg,
+    on_file_send: Msg,
 ) -> Element<'a, Msg> {
     let mut list = Column::new().spacing(6);
     for (from, body) in messages.iter().rev().take(8).rev() {
@@ -510,18 +531,30 @@ fn chat_card<'a>(
             .spacing(6),
         );
     }
-    let can_send = !input_val.trim().is_empty();
-    let field = text_input(x.chat_placeholder(), input_val)
-        .on_input(on_input)
-        .on_submit_maybe(can_send.then_some(on_send.clone()))
+    let can_chat = !chat_val.trim().is_empty();
+    let chat_field = text_input(x.chat_placeholder(), chat_val)
+        .on_input(on_chat_input)
+        .on_submit_maybe(can_chat.then_some(on_chat_send.clone()))
         .padding([8, 12])
         .size(14)
         .style(t::field);
-    let send = btn(x.chat_send(), can_send.then_some(on_send), t::primary);
+    let chat_btn = btn(x.chat_send(), can_chat.then_some(on_chat_send), t::primary);
+
+    let can_file = !file_val.trim().is_empty();
+    let file_field = text_input(x.file_placeholder(), file_val)
+        .on_input(on_file_input)
+        .on_submit_maybe(can_file.then_some(on_file_send.clone()))
+        .padding([8, 12])
+        .size(14)
+        .style(t::field);
+    let file_btn = btn(x.file_send(), can_file.then_some(on_file_send), t::secondary);
+
     let mut body = Column::new().spacing(10).push(card_title(x.chat_title()));
     if !messages.is_empty() {
         body = body.push(list);
     }
-    body = body.push(row![field, send].spacing(8).align_y(Alignment::Center));
+    body = body
+        .push(row![chat_field, chat_btn].spacing(8).align_y(Alignment::Center))
+        .push(row![file_field, file_btn].spacing(8).align_y(Alignment::Center));
     card(body)
 }

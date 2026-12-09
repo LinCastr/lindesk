@@ -18,6 +18,7 @@ use std::sync::mpsc::Receiver;
 
 use lindesk_proto::clipboard::{self, ClipboardReassembler};
 use lindesk_proto::events::{HostCommand, HostEvent};
+use lindesk_proto::file_xfer::{FileReceiver, FileSender};
 use lindesk_proto::session::{fingerprint, key_hex};
 use lindesk_proto::{Identity, Msg, VERSION};
 
@@ -104,6 +105,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut clip_seq = 0u32;
     let mut chat_tx_seq = 0u32;
     let mut chat_rx_last: Option<u32> = None;
+    let mut file_tx_id = 0u32;
+    let mut file_tx: Option<FileSender> = None;
+    let mut file_rx: Option<FileReceiver> = None;
     let mut kbps = opts.bitrate;
     let mut calm = 0u32;
 
@@ -176,6 +180,25 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         let m = Msg::Chat { seq: chat_tx_seq, text };
                         for _ in 0..3 {
                             net.send(&m);
+                        }
+                    }
+                }
+                HostCommand::SendFile { path } => {
+                    if matches!(state, State::Active { .. }) {
+                        file_tx_id = file_tx_id.wrapping_add(1);
+                        match FileSender::open(file_tx_id, std::path::Path::new(&path)) {
+                            Ok(mut s) => {
+                                emit(HostEvent::FileProgress {
+                                    name: s.name.clone(),
+                                    transferred: 0,
+                                    total: s.size,
+                                    outgoing: true,
+                                    saved_to: None,
+                                });
+                                net.send_all(&s.poll());
+                                file_tx = Some(s);
+                            }
+                            Err(e) => emit(HostEvent::Error { message: format!("Cannot send file: {e:#}") }),
                         }
                     }
                 }
@@ -284,6 +307,63 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         emit(HostEvent::Chat { from: name.clone(), text });
                     }
                 }
+                (State::Active { .. }, Msg::FileStart { id, size, name }) => {
+                    let already = file_rx.as_ref().is_some_and(|r| r.id == id);
+                    if already {
+                        if let Some(r) = &file_rx {
+                            net.send(&r.ack());
+                        }
+                    } else {
+                        match FileReceiver::start(id, size, &name) {
+                            Ok(r) => {
+                                net.send(&r.ack());
+                                emit(HostEvent::FileProgress {
+                                    name: r.name.clone(),
+                                    transferred: r.received,
+                                    total: r.size,
+                                    outgoing: false,
+                                    saved_to: r.saved_path().map(|p| p.display().to_string()),
+                                });
+                                file_rx = if r.is_done() { None } else { Some(r) };
+                            }
+                            Err(e) => emit(HostEvent::Error { message: format!("Incoming file rejected: {e:#}") }),
+                        }
+                    }
+                }
+                (State::Active { .. }, Msg::FileChunk { id, offset, data }) => {
+                    if let Some(r) = file_rx.as_mut() {
+                        if let Ok(ack) = r.on_chunk(id, offset, &data) {
+                            net.send(&ack);
+                            if r.is_done() {
+                                emit(HostEvent::FileProgress {
+                                    name: r.name.clone(),
+                                    transferred: r.received,
+                                    total: r.size,
+                                    outgoing: false,
+                                    saved_to: r.saved_path().map(|p| p.display().to_string()),
+                                });
+                                file_rx = None;
+                            }
+                        }
+                    }
+                }
+                (State::Active { .. }, Msg::FileAck { id, next_offset }) => {
+                    if let Some(s) = file_tx.as_mut() {
+                        if s.on_ack(id, next_offset) {
+                            net.send_all(&s.poll());
+                            if s.is_done() {
+                                emit(HostEvent::FileProgress {
+                                    name: s.name.clone(),
+                                    transferred: s.acked(),
+                                    total: s.size,
+                                    outgoing: true,
+                                    saved_to: None,
+                                });
+                                file_tx = None;
+                            }
+                        }
+                    }
+                }
                 _ => {}
             },
         }
@@ -304,8 +384,16 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                 let sync_clip = *allow_clipboard;
                 if net.idle() > SESSION_TIMEOUT {
                     hang_up(&mut state, injector.as_mut(), "timed out", false);
+                    file_tx = None;
+                    file_rx = None;
                     kbps = opts.bitrate;
                 } else {
+                    if let Some(s) = file_tx.as_mut() {
+                        let pkts = s.poll();
+                        if !pkts.is_empty() {
+                            net.send_all(&pkts);
+                        }
+                    }
                     if sync_clip && last_clip_poll.elapsed() >= Duration::from_millis(600) {
                         last_clip_poll = Instant::now();
                         if let Some(text) = clipboard::read_text() {

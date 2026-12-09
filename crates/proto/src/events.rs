@@ -18,6 +18,8 @@ pub enum HostEvent {
     Stats { fps: u32, kbps: u32, fec_permille: u32 },
     /// Chat message received from the connected client.
     Chat { from: String, text: String },
+    /// Progress update for a file being sent or received.
+    FileProgress { name: String, transferred: u64, total: u64, outgoing: bool, saved_to: Option<String> },
     Error { message: String },
 }
 
@@ -35,6 +37,8 @@ pub enum ViewerEvent {
     Stats { fps: u32, lost: u32, rtt_ms: f32 },
     /// Chat message received from the host.
     Chat { text: String },
+    /// Progress update for a file being sent or received.
+    FileProgress { name: String, transferred: u64, total: u64, outgoing: bool, saved_to: Option<String> },
     Reconnecting,
     Closed,
     Error { message: String },
@@ -63,6 +67,8 @@ pub enum HostCommand {
     Disconnect,
     /// Send an in-session chat message to the active client.
     Chat { text: String },
+    /// Send a local file to the active client.
+    SendFile { path: String },
     /// Forget a trusted computer (hex public key); disconnects it if connected now.
     Untrust { key: String },
 }
@@ -73,6 +79,7 @@ pub enum HostCommand {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ViewerCommand {
     Chat { text: String },
+    SendFile { path: String },
 }
 
 pub fn to_line<T: Serialize>(ev: &T) -> String {

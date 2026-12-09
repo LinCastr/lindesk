@@ -43,6 +43,8 @@ pub enum ViewerEvent {
 pub enum HostCommand {
     Accept { trust: bool },
     Reject,
+    /// Disconnect the active client without stopping the host.
+    Disconnect,
     /// Forget a trusted computer (hex public key); disconnects it if connected now.
     Untrust { key: String },
 }

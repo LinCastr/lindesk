@@ -42,23 +42,27 @@ fn has(factory: &str) -> bool {
     gst::ElementFactory::find(factory).is_some()
 }
 
-pub fn pick_encoder(want: Encoder) -> Result<Encoder> {
+pub fn candidate_encoders(want: Encoder) -> Vec<Encoder> {
     let order = match want {
         Encoder::Auto => vec![Encoder::Va, Encoder::Nv, Encoder::X264],
         e => vec![e],
     };
-    for e in order {
-        let ok = match e {
+    order
+        .into_iter()
+        .filter(|e| match e {
             Encoder::Va => has("vah264enc") && has("vapostproc"),
             Encoder::Nv => has("nvh264enc"),
             Encoder::X264 => has("x264enc"),
             Encoder::Auto => false,
-        };
-        if ok {
-            return Ok(e);
-        }
-    }
-    bail!("no usable H.264 encoder ({want:?}); install gst-plugins-bad (va/nvcodec) or gst-plugins-ugly (x264)")
+        })
+        .collect()
+}
+
+pub fn pick_encoder(want: Encoder) -> Result<Encoder> {
+    candidate_encoders(want)
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("no usable H.264 encoder ({want:?}); install gst-plugins-bad (va/nvcodec) or gst-plugins-ugly (x264)"))
 }
 
 fn source_desc(src: &Source, fps: u32) -> Result<String> {
@@ -109,7 +113,7 @@ pub struct Streamer {
     net: Arc<Net>,
     src: Source,
     set: Settings,
-    enc_kind: Encoder,
+    enc_kind: Mutex<Encoder>,
     running: Mutex<Option<Running>>,
     frame_no: Arc<AtomicU32>,
 }
@@ -125,12 +129,18 @@ impl Streamer {
         gst::init().context("gstreamer init")?;
         let enc_kind = pick_encoder(set.encoder)?;
         log::info!("encoder: {enc_kind:?}");
-        Ok(Self { net, src, set, enc_kind, running: Mutex::new(None), frame_no: Arc::new(AtomicU32::new(0)) })
+        Ok(Self {
+            net,
+            src,
+            set,
+            enc_kind: Mutex::new(enc_kind),
+            running: Mutex::new(None),
+            frame_no: Arc::new(AtomicU32::new(0)),
+        })
     }
 
-
     pub fn encoder(&self) -> Encoder {
-        self.enc_kind
+        *self.enc_kind.lock().unwrap()
     }
 
     pub fn start(&self) -> Result<()> {
@@ -138,12 +148,35 @@ impl Streamer {
         if slot.is_some() {
             return Ok(());
         }
+        let candidates = candidate_encoders(self.set.encoder);
+        if candidates.is_empty() {
+            bail!("no usable H.264 encoder ({:?})", self.set.encoder);
+        }
+        let mut last_err = None;
+        for enc_kind in candidates {
+            match self.try_start_with(enc_kind) {
+                Ok(running) => {
+                    *self.enc_kind.lock().unwrap() = enc_kind;
+                    log::info!("streaming started ({enc_kind:?})");
+                    *slot = Some(running);
+                    return Ok(());
+                }
+                Err(e) => {
+                    log::warn!("encoder {enc_kind:?} failed to start, trying fallback: {e:#}");
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("cannot start streaming")))
+    }
+
+    fn try_start_with(&self, enc_kind: Encoder) -> Result<Running> {
         let desc = format!(
             "{} ! {} ! h264parse config-interval=-1 ! \
              video/x-h264,stream-format=byte-stream,alignment=au ! \
              appsink name=out sync=false max-buffers=2 drop=true emit-signals=false",
             source_desc(&self.src, self.set.fps)?,
-            encoder_desc(self.enc_kind, self.set.fps, self.set.kbps),
+            encoder_desc(enc_kind, self.set.fps, self.set.kbps),
         );
         log::debug!("pipeline: {desc}");
         let pipeline = gst::parse::launch(&desc)
@@ -198,10 +231,12 @@ impl Streamer {
             }
         })?;
 
-        pipeline.set_state(gst::State::Playing).context("start pipeline")?;
-        log::info!("streaming started");
-        *slot = Some(Running { pipeline, enc, alive });
-        Ok(())
+        if let Err(e) = pipeline.set_state(gst::State::Playing) {
+            alive.store(false, Ordering::Relaxed);
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(anyhow::Error::from(e).context(format!("start pipeline ({enc_kind:?})")));
+        }
+        Ok(Running { pipeline, enc, alive })
     }
 
     pub fn stop(&self) {

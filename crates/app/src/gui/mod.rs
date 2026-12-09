@@ -91,6 +91,7 @@ pub enum Msg {
     Nav(Page),
     StartHost,
     StopHost,
+    KickClient,
     CopyId,
     PickRoute(Route),
     ToggleRoutes,
@@ -252,6 +253,11 @@ impl App {
                 }
                 self.host = HostState::Stopped;
                 self.request = None;
+            }
+            Msg::KickClient => {
+                if let Some(h) = self.host_child.as_mut() {
+                    h.command(&HostCommand::Disconnect);
+                }
             }
             Msg::CopyId => {
                 if let Some(i) = self.my_id() {

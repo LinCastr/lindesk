@@ -139,6 +139,11 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         hang_up(&mut state, injector.as_mut(), "rejected", false);
                     }
                 }
+                HostCommand::Disconnect => {
+                    if matches!(state, State::Active) {
+                        hang_up(&mut state, injector.as_mut(), "disconnected by host", true);
+                    }
+                }
                 HostCommand::Untrust { key } => {
                     if let Ok(k) = lindesk_proto::session::from_hex32(&key) {
                         trusted.remove(&k);

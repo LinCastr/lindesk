@@ -54,6 +54,7 @@ impl Tx {
     }
     pub fn start_sharing(self) -> &'static str { self.p("Ligar compartilhamento", "Start sharing") }
     pub fn stop_sharing(self) -> &'static str { self.p("Parar compartilhamento", "Stop sharing") }
+    pub fn disconnect_client(self) -> &'static str { self.p("Desconectar cliente", "Disconnect client") }
     pub fn first_time_hint(self) -> &'static str { self.p("Na primeira vez, o sistema pergunta qual tela ou janela compartilhar e lembra da escolha.", "The first time, your system asks which screen or window to share. It remembers your choice.") }
     pub fn id_title(self) -> &'static str { self.p("Seu ID", "Your ID") }
     pub fn id_hint(self) -> &'static str { self.p("Passe este ID para quem vai conectar. Você aprova cada pessoa antes de ela entrar.", "Give this ID to whoever will connect. You approve each person before they get in.") }

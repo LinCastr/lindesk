@@ -227,16 +227,19 @@ impl App {
             }
         };
         let running = !matches!(self.host, HostState::Stopped);
+        let connected = matches!(self.host, HostState::Connected { .. });
         let action = if running { btn(x.stop_sharing(), Some(Msg::StopHost), t::danger) } else { btn(x.start_sharing(), Some(Msg::StartHost), t::primary) };
-        let status = card(
-            row![
-                dot(dot_color),
-                column![text(title).size(18).font(t::SEMIBOLD), text(sub).size(14).color(t::MUTED)].spacing(2).width(Length::Fill),
-                action
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center),
-        );
+        let mut status_row = row![
+            dot(dot_color),
+            column![text(title).size(18).font(t::SEMIBOLD), text(sub).size(14).color(t::MUTED)].spacing(2).width(Length::Fill),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        if connected {
+            status_row = status_row.push(btn(x.disconnect_client(), Some(Msg::KickClient), t::secondary));
+        }
+        status_row = status_row.push(action);
+        let status = card(status_row);
 
         let id_text = self.my_id().map(|i| id::pretty(&i)).unwrap_or_else(|| x.no_network_id().to_string());
         let copy = btn(if self.copied_at.is_some() { x.copied() } else { x.copy_id() }, self.my_id().map(|_| Msg::CopyId), t::primary);

@@ -28,8 +28,9 @@ use net::{Net, Rx};
 use pipeline::{Settings, Source, Streamer};
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
-const MIN_KBPS: u32 = 2_000;
+const MIN_KBPS: u32 = 800;
 const PHYSICAL_MOUSE_LOCK: Duration = Duration::from_secs(3);
+const KEYFRAME_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 
 pub struct Options {
@@ -117,7 +118,9 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut file_rx: Option<FileReceiver> = None;
     let mut auth_failures = 0u32;
     let mut auth_locked_until: Option<Instant> = None;
+    let mut last_keyframe = Instant::now() - KEYFRAME_MIN_INTERVAL;
     let mut kbps = opts.bitrate;
+    net.pace_kbps.store(kbps, Ordering::Relaxed);
     let mut calm = 0u32;
     let mut was_locked = false;
     let mut cursor_pos: Option<(u16, u16)> = None;
@@ -315,7 +318,13 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     }
                 }
                 (State::Active { .. }, Msg::Hello { .. }) => net.send(&Msg::Status(1)),
-                (State::Active { .. }, Msg::RequestKeyframe) => streamer.force_keyframe(),
+                (State::Active { .. }, Msg::RequestKeyframe) => {
+                    // Rate-limit on-demand keyframes so loss cannot trigger a 10/s keyframe storm.
+                    if last_keyframe.elapsed() >= KEYFRAME_MIN_INTERVAL {
+                        last_keyframe = Instant::now();
+                        streamer.force_keyframe();
+                    }
+                }
                 (State::Active { .. }, Msg::Stats { frames_ok, frames_lost }) => {
                     // AIMD: cut hard on loss, creep back up when clean.
                     if frames_lost > 0 {
@@ -323,6 +332,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         calm = 0;
                         let f = net.fec_permille.load(Ordering::Relaxed);
                         net.fec_permille.store((f + 100).min(500), Ordering::Relaxed);
+                        net.pace_kbps.store(kbps, Ordering::Relaxed);
                         streamer.set_bitrate(kbps);
                         log::info!("loss {frames_lost}/{}: bitrate -> {kbps} kbit/s", frames_ok + frames_lost);
                     } else if frames_ok > 0 {
@@ -333,6 +343,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                             net.fec_permille.store(f.saturating_sub(50).max(net::DEFAULT_FEC), Ordering::Relaxed);
                             if kbps < opts.bitrate {
                                 kbps = (kbps * 108 / 100).min(opts.bitrate);
+                                net.pace_kbps.store(kbps, Ordering::Relaxed);
                                 streamer.set_bitrate(kbps);
                             }
                         }

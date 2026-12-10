@@ -203,8 +203,13 @@ impl Session {
     pub fn input(&self, ev: InputEvent) {
         let reliable = !matches!(ev, InputEvent::MouseAbs { .. } | InputEvent::Wheel { .. });
         let seq = if reliable { self.seq.fetch_add(1, Ordering::Relaxed) } else { 0 };
+        let copies = match ev {
+            InputEvent::Button { down: false, .. } | InputEvent::ReleaseAll => 5,
+            _ if reliable => 3,
+            _ => 1,
+        };
         let m = Msg::Input { seq, ev };
-        for _ in 0..if reliable { 3 } else { 1 } {
+        for _ in 0..copies {
             self.send(&m);
         }
     }
@@ -329,7 +334,7 @@ impl Session {
                                 }
                                 decode.push(f.data);
                             }
-                            if out.need_keyframe && last_req.elapsed() > Duration::from_millis(100) {
+                            if out.need_keyframe && last_req.elapsed() > Duration::from_millis(800) {
                                 last_req = Instant::now();
                                 me.send(&Msg::RequestKeyframe);
                             }

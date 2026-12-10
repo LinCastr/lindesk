@@ -423,7 +423,7 @@ impl Partial {
 /// How many newer incomplete frames may arrive before an older incomplete
 /// frame is considered lost. Absorbs modest UDP/VPN reordering without
 /// adding latency when frames arrive in order.
-const REORDER_WINDOW: u32 = 3;
+const REORDER_WINDOW: u32 = 6;
 
 /// Rebuilds frames with latency over completeness:
 ///
@@ -641,13 +641,13 @@ mod tests {
         let au = vec![3u8; 4000];
         let f0: Vec<Shard> = fragment(0, true, &au, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
         r.push(f0[0].clone());
-        // Push partial shard of frame 4 (> REORDER_WINDOW ahead) to abandon frame 0.
-        let f4: Vec<Shard> = fragment(4, true, &au, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
-        r.push(f4[0].clone());
+        // Push partial shard of frame 7 (> REORDER_WINDOW ahead) to abandon frame 0.
+        let f7: Vec<Shard> = fragment(7, true, &au, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
+        r.push(f7[0].clone());
         assert_eq!(r.lost, 1);
         // Late shard of frame 0 must be ignored, not re-inserted and re-abandoned.
         r.push(f0[1].clone());
-        r.push(f4[1].clone());
+        r.push(f7[1].clone());
         assert_eq!(r.lost, 1);
     }
 }

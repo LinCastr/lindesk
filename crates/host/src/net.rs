@@ -35,6 +35,8 @@ pub struct Net {
     pub fec_permille: AtomicU32,
     /// Frames sent since the last statistics report.
     pub frames_sent: AtomicU32,
+    /// Target bitrate in kbit/s used to pace large video bursts so VPN/router queues do not overflow.
+    pub pace_kbps: AtomicU32,
 }
 
 /// What one received datagram turned out to be.
@@ -60,6 +62,7 @@ impl Net {
             inner: Mutex::new(Inner::default()),
             fec_permille: AtomicU32::new(DEFAULT_FEC),
             frames_sent: AtomicU32::new(0),
+            pace_kbps: AtomicU32::new(8_000),
         })
     }
 
@@ -140,7 +143,19 @@ impl Net {
     }
 
     pub fn send_all(&self, msgs: &[Msg]) {
-        let pace = msgs.len() > 8;
+        use std::sync::atomic::Ordering;
+        // Spread large bursts (keyframes / big frames) at ~2x the current bitrate,
+        // capped at 16 ms total per frame so VPN/router UDP queues never overflow.
+        let n = msgs.len();
+        let pause = if n > 4 {
+            let kbps = self.pace_kbps.load(Ordering::Relaxed).max(800) as u64;
+            // ~1200 bytes/datagram = 9.6 kbit; at 2x bitrate -> 4800 / kbps ms per packet.
+            let total_us = ((n as u64 * 4_800_000) / kbps).min(16_000);
+            let batches = (n / 2).max(1) as u64;
+            Duration::from_micros((total_us / batches).max(100))
+        } else {
+            Duration::ZERO
+        };
         for (idx, m) in msgs.iter().enumerate() {
             let mut i = self.inner.lock().unwrap();
             let (Some(peer), Some(s)) = (i.peer, i.session.as_mut()) else { return };
@@ -149,9 +164,8 @@ impl Net {
             if let Err(e) = self.sock.send_to(&d, peer) {
                 log::debug!("send: {e}");
             }
-            // Gently pace large bursts (keyframes) so short VPN/router UDP queues do not drop tail shards.
-            if pace && (idx + 1) % 8 == 0 && idx + 1 < msgs.len() {
-                std::thread::sleep(Duration::from_micros(150));
+            if !pause.is_zero() && (idx + 1) % 2 == 0 && idx + 1 < n {
+                std::thread::sleep(pause);
             }
         }
     }

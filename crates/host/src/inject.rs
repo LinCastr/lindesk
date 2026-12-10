@@ -2,7 +2,8 @@
 //! because the kernel, not the display server, receives the events. Needs
 //! write access to `/dev/uinput` (the `input` group on most distros).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use evdev::uinput::VirtualDevice;
@@ -15,6 +16,9 @@ use lindesk_proto::InputEvent;
 const BTN_FIRST: u16 = 0x110;
 const BTN_LAST: u16 = 0x11f;
 const KEY_MAX_KBD: u16 = 248;
+/// Safety cap: if a button-up packet is ever lost, auto-release after 10 s so
+/// free pointer moves can never get stuck dragging the host's physical cursor.
+const MAX_HOLD_DRAG: Duration = Duration::from_secs(10);
 
 /// 64-packet sliding window to deduplicate reliable input events without
 /// dropping out-of-order UDP packets.
@@ -69,7 +73,7 @@ pub struct Injector {
     seen: SeqWindow,
     last_pos: (u16, u16),
     held_keys: HashSet<u16>,
-    held_btns: HashSet<u16>,
+    held_btns: HashMap<u16, Instant>,
 }
 
 impl Injector {
@@ -100,7 +104,7 @@ impl Injector {
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X))?
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_Y))?
             .build()?;
-        Ok(Self { kbd, ptr, seen: SeqWindow::default(), last_pos: (32768, 32768), held_keys: HashSet::new(), held_btns: HashSet::new() })
+        Ok(Self { kbd, ptr, seen: SeqWindow::default(), last_pos: (32768, 32768), held_keys: HashSet::new(), held_btns: HashMap::new() })
     }
 
     fn move_uinput(&mut self, x: u16, y: u16) -> std::io::Result<()> {
@@ -124,6 +128,7 @@ impl Injector {
         let r = match ev {
             InputEvent::MouseAbs { x, y } => {
                 self.last_pos = (x, y);
+                self.expire_stale_buttons();
                 // Only drag the system pointer while a remote button is actively held.
                 if !locked && !self.held_btns.is_empty() {
                     self.move_uinput(x, y)
@@ -138,9 +143,9 @@ impl Injector {
                     }
                     let (x, y) = self.last_pos;
                     let _ = self.move_uinput(x, y);
-                    self.held_btns.insert(code);
+                    self.held_btns.insert(code, Instant::now());
                     self.ptr.emit(&[Ev::new(EventType::KEY.0, code, 1)])
-                } else if self.held_btns.remove(&code) {
+                } else if self.held_btns.remove(&code).is_some() {
                     self.ptr.emit(&[Ev::new(EventType::KEY.0, code, 0)])
                 } else {
                     Ok(())
@@ -180,9 +185,21 @@ impl Injector {
         }
     }
 
+    fn expire_stale_buttons(&mut self) {
+        let stale: Vec<u16> = self
+            .held_btns
+            .iter()
+            .filter_map(|(&c, t)| (t.elapsed() > MAX_HOLD_DRAG).then_some(c))
+            .collect();
+        for c in stale {
+            self.held_btns.remove(&c);
+            let _ = self.ptr.emit(&[Ev::new(EventType::KEY.0, c, 0)]);
+        }
+    }
+
     /// Releases any held mouse buttons (used when the physical user takes over).
     pub fn release_buttons(&mut self) {
-        let btns: Vec<u16> = self.held_btns.drain().collect();
+        let btns: Vec<u16> = self.held_btns.drain().map(|(c, _)| c).collect();
         for c in btns {
             let _ = self.ptr.emit(&[Ev::new(EventType::KEY.0, c, 0)]);
         }
@@ -194,10 +211,7 @@ impl Injector {
         for c in keys {
             let _ = self.kbd.emit(&[Ev::new(EventType::KEY.0, c, 0)]);
         }
-        let btns: Vec<u16> = self.held_btns.drain().collect();
-        for c in btns {
-            let _ = self.ptr.emit(&[Ev::new(EventType::KEY.0, c, 0)]);
-        }
+        self.release_buttons();
         self.seen.reset();
     }
 }

@@ -202,7 +202,11 @@ impl Streamer {
                     let n = frame_no.fetch_add(1, Ordering::Relaxed);
                     net.frames_sent.fetch_add(1, Ordering::Relaxed);
                     let fec = net.fec_permille.load(Ordering::Relaxed);
-                    net.send_all(&fragment(n, key, map.as_slice(), fec));
+                    let shards = fragment(n, key, map.as_slice(), fec);
+                    if n == 0 {
+                        log::info!("first video frame sent: {} bytes, {} shards (key={key})", map.len(), shards.len());
+                    }
+                    net.send_all(&shards);
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),

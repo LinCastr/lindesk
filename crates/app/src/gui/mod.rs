@@ -83,6 +83,7 @@ pub struct App {
     update: UpdateState,
     copied_at: Option<Instant>,
     port_text: String,
+    icon: iced::widget::image::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +192,8 @@ impl App {
                 update,
                 copied_at: None,
                 port_text,
+                // Keep a single Handle so iced caches the texture across 250ms ticks.
+                icon: iced::widget::image::Handle::from_bytes(include_bytes!("../../assets/icon.png").as_slice()),
             },
             Task::none(),
         )

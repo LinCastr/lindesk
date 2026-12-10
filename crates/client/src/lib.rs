@@ -43,7 +43,7 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
         let decode = Arc::new(Decode::new(opts.decoder, latest, move || {
             f.fetch_add(1, Ordering::Relaxed);
         })?);
-        session.run(decode, emit.clone());
+        session.run(decode, emit.clone(), Arc::new(|_| {}));
         std::thread::sleep(Duration::from_secs(secs));
         session.bye();
         anyhow::ensure!(frames.load(Ordering::Relaxed) > 0, "no frames decoded");
@@ -60,6 +60,7 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
             let _ = proxy.send_event(window::UserEvent::Frame);
         })
         .expect("decoder");
+        let p3 = p2.clone();
         // Stats also go to the window title, the only HUD for now.
         let wrapped: Arc<dyn Fn(ViewerEvent) + Send + Sync> = Arc::new(move |ev| {
             match &ev {
@@ -73,7 +74,10 @@ pub fn run(opts: Options, emit: impl Fn(ViewerEvent) + Send + Sync + 'static) ->
             }
             emit2(ev);
         });
-        s2.run(Arc::new(decode), wrapped);
+        let on_lock: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |locked| {
+            let _ = p3.send_event(window::UserEvent::ControlLock(locked));
+        });
+        s2.run(Arc::new(decode), wrapped, on_lock);
     });
     emit(ViewerEvent::Closed);
     result

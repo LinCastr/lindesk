@@ -11,7 +11,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::scancode::PhysicalKeyExtScancode;
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 use crate::decode::Latest;
 use crate::session::Session;
@@ -19,6 +19,7 @@ use crate::session::Session;
 pub enum UserEvent {
     Frame,
     Title(String),
+    ControlLock(bool),
     Quit,
 }
 
@@ -37,6 +38,7 @@ struct App {
     ctx: Option<softbuffer::Context<Rc<Window>>>,
     shown: u64,
     cursor: (f64, f64),
+    control_locked: bool,
 }
 
 /// Destination rectangle of the picture inside the window (aspect preserved).
@@ -85,6 +87,9 @@ impl App {
                 }
             }
         }
+        if self.control_locked {
+            draw_lock_badge(&mut buf, stride, size.height as usize, self.cursor.0 as i32 + 16, self.cursor.1 as i32 + 16);
+        }
         let _ = buf.present();
     }
 
@@ -126,6 +131,14 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
+        if let UserEvent::ControlLock(locked) = ev {
+            self.control_locked = locked;
+            if let Some(w) = &self.window {
+                w.set_cursor(if locked { CursorIcon::NotAllowed } else { CursorIcon::Default });
+                w.request_redraw();
+            }
+            return;
+        }
         let newest = self.latest.lock().unwrap().serial;
         if newest != self.shown {
             if let Some(w) = &self.window {
@@ -152,8 +165,16 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((x, y)) = self.normalized(position.x, position.y) {
                     self.session.input(InputEvent::MouseAbs { x, y });
                 }
+                if self.control_locked {
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.control_locked && state == ElementState::Pressed {
+                    return;
+                }
                 let code = match button {
                     MouseButton::Left => BTN_LEFT,
                     MouseButton::Right => BTN_RIGHT,
@@ -169,6 +190,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.session.input(InputEvent::Button { code, down: state == ElementState::Pressed });
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.control_locked {
+                    return;
+                }
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x, y),
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32 / 40.0, p.y as f32 / 40.0),
@@ -203,7 +227,32 @@ impl ApplicationHandler<UserEvent> for App {
 pub fn run(session: Arc<Session>, latest: Latest, fullscreen: bool, build: impl FnOnce(winit::event_loop::EventLoopProxy<UserEvent>)) -> anyhow::Result<()> {
     let el = EventLoop::<UserEvent>::with_user_event().build()?;
     build(el.create_proxy());
-    let mut app = App { session, latest, fullscreen, window: None, surface: None, ctx: None, shown: 0, cursor: (0.0, 0.0) };
+    let mut app = App { session, latest, fullscreen, window: None, surface: None, ctx: None, shown: 0, cursor: (0.0, 0.0), control_locked: false };
     el.run_app(&mut app)?;
     Ok(())
+}
+
+/// Draws a red lock/prohibition badge near the viewer's cursor while physical-mouse
+/// lockout is active on the host.
+fn draw_lock_badge(buf: &mut [u32], width: usize, height: usize, cx: i32, cy: i32) {
+    let r_outer = 11i32;
+    let r_inner = 7i32;
+    for y in (cy - r_outer)..=(cy + r_outer) {
+        if y < 0 || y >= height as i32 {
+            continue;
+        }
+        for x in (cx - r_outer)..=(cx + r_outer) {
+            if x < 0 || x >= width as i32 {
+                continue;
+            }
+            let dx = x - cx;
+            let dy = y - cy;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r_outer * r_outer {
+                let on_ring = d2 >= r_inner * r_inner;
+                let on_slash = (dx - dy).abs() <= 1 && d2 <= r_inner * r_inner;
+                buf[y as usize * width + x as usize] = if on_ring || on_slash { 0x00EF4444 } else { 0x00181820 };
+            }
+        }
+    }
 }

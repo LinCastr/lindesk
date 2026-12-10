@@ -27,6 +27,7 @@ pub struct Session {
     seq: AtomicU32,
     pub rtt_us: AtomicU64,
     last_video_us: AtomicU64,
+    pub control_locked: AtomicBool,
     pub stop: AtomicBool,
     start: Instant,
 }
@@ -74,6 +75,7 @@ impl Session {
             seq: AtomicU32::new(1),
             rtt_us: AtomicU64::new(0),
             last_video_us: AtomicU64::new(0),
+            control_locked: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             start: Instant::now(),
         }))
@@ -136,7 +138,12 @@ impl Session {
     }
 
     /// Spawns the receive and keepalive threads. Frames go to `decode`.
-    pub fn run(self: &Arc<Self>, decode: Arc<Decode>, emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>) {
+    pub fn run(
+        self: &Arc<Self>,
+        decode: Arc<Decode>,
+        emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
+        on_lock: Arc<dyn Fn(bool) + Send + Sync>,
+    ) {
         self.last_video_us.store(self.now_us(), Ordering::Relaxed);
         let me = self.clone();
         let emit_rx = emit.clone();
@@ -150,6 +157,7 @@ impl Session {
                 let mut last_req = Instant::now() - Duration::from_secs(1);
                 let (mut seen_ok, mut seen_lost) = (0u32, 0u32);
                 let mut first = true;
+                let mut first_frame = true;
                 while !me.stop.load(Ordering::Relaxed) {
                     let Ok(n) = me.sock.recv(&mut buf) else { continue };
                     let Ok(msg) = me.chan.lock().unwrap().open(&buf[..n]) else { continue };
@@ -161,6 +169,9 @@ impl Session {
                             me.last_video_us.store(me.now_us(), Ordering::Relaxed);
                             let out = re.push(shard);
                             if let Some(f) = out.frame {
+                                if std::mem::take(&mut first_frame) {
+                                    log::info!("first video frame reassembled ({} bytes, key={})", f.data.len(), f.key);
+                                }
                                 decode.push(f.data);
                             }
                             if out.need_keyframe && last_req.elapsed() > Duration::from_millis(100) {
@@ -174,6 +185,11 @@ impl Session {
                             seen_lost = re.lost;
                         }
                         Msg::Pong(t) => me.rtt_us.store(me.now_us().saturating_sub(t), Ordering::Relaxed),
+                        Msg::ControlLock(locked) => {
+                            if me.control_locked.swap(locked, Ordering::Relaxed) != locked {
+                                on_lock(locked);
+                            }
+                        }
                         _ => {}
                     }
                 }

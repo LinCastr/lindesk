@@ -73,6 +73,8 @@ pub enum Msg {
     Bye,
     /// Host's answer to Hello: 0 waiting for the owner, 1 accepted, 2 denied.
     Status(u8),
+    /// True while the physical user on the host moved their mouse (3s click lock).
+    ControlLock(bool),
 }
 
 impl Msg {
@@ -137,6 +139,10 @@ impl Msg {
                 b.push(9);
                 b.push(*v);
             }
+            Msg::ControlLock(locked) => {
+                b.push(10);
+                b.push(*locked as u8);
+            }
         }
         b
     }
@@ -184,6 +190,7 @@ impl Msg {
             }
             8 => Msg::Bye,
             9 => Msg::Status(u8_at(1)?),
+            10 => Msg::ControlLock(u8_at(1)? != 0),
             t => bail!("unknown message type {t}"),
         })
     }
@@ -302,15 +309,25 @@ impl Partial {
     }
 }
 
+/// How many newer incomplete frames may arrive before an older incomplete
+/// frame is considered lost. Absorbs modest UDP/VPN reordering without
+/// adding latency when frames arrive in order.
+const REORDER_WINDOW: u32 = 3;
+
 /// Rebuilds frames with latency over completeness:
 ///
 /// * a frame is delivered the moment enough shards arrive (parity is only
 ///   decoded when a data shard is actually missing);
 /// * when a newer frame completes, every older incomplete frame is abandoned;
+/// * incomplete frames are only abandoned by newer *incomplete* frames once
+///   they fall more than [`REORDER_WINDOW`] behind, so packet reordering
+///   across consecutive frames does not trigger a loss cascade;
 /// * after an unrecoverable loss, delta frames are withheld until the next
 ///   keyframe, because H.264 P-frames reference the lost data.
 pub struct Reassembler {
     partial: HashMap<u32, Partial>,
+    /// Highest frame already completed or abandoned; older shards are ignored.
+    floor: Option<u32>,
     newest_done: Option<u32>,
     waiting_key: bool,
     pub ok: u32,
@@ -319,7 +336,7 @@ pub struct Reassembler {
 
 impl Default for Reassembler {
     fn default() -> Self {
-        Self { partial: HashMap::new(), newest_done: None, waiting_key: true, ok: 0, lost: 0 }
+        Self { partial: HashMap::new(), floor: None, newest_done: None, waiting_key: true, ok: 0, lost: 0 }
     }
 }
 
@@ -339,16 +356,16 @@ impl Reassembler {
     pub fn push(&mut self, sh: Shard) -> Pushed {
         let mut out = Pushed::default();
         let frame = sh.frame;
-        if let Some(done) = self.newest_done {
-            if !newer(frame, done) {
-                return out; // late shard of a frame we already settled
+        if let Some(floor) = self.floor {
+            if !newer(frame, floor) {
+                return out; // late shard of a frame we already settled or abandoned
             }
         }
         let p = self.partial.entry(frame).or_insert_with(|| Partial::new(&sh));
         if !p.add(sh).unwrap_or(false) {
-            // Shards of a newer frame arriving while older ones are incomplete
-            // means those older ones will not finish in time.
-            self.abandon_older_than(frame, &mut out);
+            // Only abandon frames that fell past the reordering window.
+            let cutoff = frame.wrapping_sub(REORDER_WINDOW);
+            self.abandon_older_than(cutoff, &mut out);
             return out;
         }
         let p = self.partial.remove(&frame).unwrap();
@@ -359,6 +376,7 @@ impl Reassembler {
             None => 0,
         };
         self.newest_done = Some(frame);
+        self.advance_floor(frame);
         if skipped > 0 && !p.key {
             // frames vanished entirely (no shard ever arrived)
             self.lost += skipped;
@@ -378,11 +396,18 @@ impl Reassembler {
         out
     }
 
+    fn advance_floor(&mut self, frame: u32) {
+        if self.floor.is_none_or(|f| newer(frame, f)) {
+            self.floor = Some(frame);
+        }
+    }
+
     fn abandon_older_than(&mut self, frame: u32, out: &mut Pushed) {
         let stale: Vec<u32> = self.partial.keys().copied().filter(|f| newer(frame, *f)).collect();
         if !stale.is_empty() {
             for f in &stale {
                 self.partial.remove(f);
+                self.advance_floor(*f);
             }
             self.lost += stale.len() as u32;
             self.waiting_key = true;
@@ -400,6 +425,8 @@ mod tests {
         for m in [
             Msg::Hello { version: 1, name: "PC de Teste".into() },
             Msg::Status(1),
+            Msg::ControlLock(true),
+            Msg::ControlLock(false),
             Msg::RequestKeyframe,
             Msg::Stats { frames_ok: 5, frames_lost: 2 },
             Msg::Input { seq: 9, ev: InputEvent::MouseAbs { x: 1, y: 65535 } },
@@ -471,5 +498,38 @@ mod tests {
         let au = vec![9u8; 2500];
         let out = feed(&mut r, 0, true, &au, 0, &[]);
         assert_eq!(out.iter().find_map(|p| p.frame.as_ref()).unwrap().data, au);
+    }
+
+    #[test]
+    fn tolerates_reordering_between_frames() {
+        let mut r = Reassembler::default();
+        let au0 = vec![1u8; 3000]; // 3 data + 1 parity
+        let au1 = vec![2u8; 3000];
+        let f0: Vec<Shard> = fragment(0, true, &au0, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
+        let f1: Vec<Shard> = fragment(1, false, &au1, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
+        // Interleave shards of frame 1 before frame 0 finishes.
+        assert!(r.push(f0[0].clone()).frame.is_none());
+        assert!(r.push(f0[1].clone()).frame.is_none());
+        assert!(r.push(f1[0].clone()).frame.is_none());
+        assert_eq!(r.push(f0[2].clone()).frame.unwrap().data, au0);
+        assert!(r.push(f1[1].clone()).frame.is_none());
+        assert_eq!(r.push(f1[2].clone()).frame.unwrap().data, au1);
+        assert_eq!((r.ok, r.lost), (2, 0));
+    }
+
+    #[test]
+    fn abandoned_frame_is_never_counted_twice() {
+        let mut r = Reassembler::default();
+        let au = vec![3u8; 4000];
+        let f0: Vec<Shard> = fragment(0, true, &au, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
+        r.push(f0[0].clone());
+        // Push partial shard of frame 4 (> REORDER_WINDOW ahead) to abandon frame 0.
+        let f4: Vec<Shard> = fragment(4, true, &au, 0).into_iter().filter_map(|m| if let Msg::Video(s) = m { Some(s) } else { None }).collect();
+        r.push(f4[0].clone());
+        assert_eq!(r.lost, 1);
+        // Late shard of frame 0 must be ignored, not re-inserted and re-abandoned.
+        r.push(f0[1].clone());
+        r.push(f4[1].clone());
+        assert_eq!(r.lost, 1);
     }
 }

@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "lindesk-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "lindesk-client"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "lindesk-host"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2767,15 +2767,18 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
+ "libc",
  "lindesk-proto",
  "log",
  "socket2 0.5.10",
  "tokio",
+ "wayland-client",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]
 name = "lindesk-proto"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "rand 0.8.8",

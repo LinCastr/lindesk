@@ -140,13 +140,18 @@ impl Net {
     }
 
     pub fn send_all(&self, msgs: &[Msg]) {
-        for m in msgs {
+        let pace = msgs.len() > 8;
+        for (idx, m) in msgs.iter().enumerate() {
             let mut i = self.inner.lock().unwrap();
             let (Some(peer), Some(s)) = (i.peer, i.session.as_mut()) else { return };
             let d = s.seal(m);
             drop(i);
             if let Err(e) = self.sock.send_to(&d, peer) {
                 log::debug!("send: {e}");
+            }
+            // Gently pace large bursts (keyframes) so short VPN/router UDP queues do not drop tail shards.
+            if pace && (idx + 1) % 8 == 0 && idx + 1 < msgs.len() {
+                std::thread::sleep(Duration::from_micros(150));
             }
         }
     }

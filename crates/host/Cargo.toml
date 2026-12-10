@@ -18,5 +18,8 @@ lindesk-proto.workspace = true
 ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "screencast"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 evdev = "0.13"
+libc = "0.2"
 socket2 = "0.5"
 directories = "6"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

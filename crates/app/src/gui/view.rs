@@ -214,7 +214,7 @@ impl App {
         };
         let nav = column![item(x.nav_share(), Page::Share), item(x.nav_connect(), Page::Connect), item(x.nav_settings(), Page::Settings)].spacing(4);
         let brand = row![
-            iced::widget::image(iced::widget::image::Handle::from_bytes(include_bytes!("../../assets/icon.png").as_slice())).width(34).height(34),
+            iced::widget::image(self.icon.clone()).width(34).height(34),
             column![text("lindesk").size(20).font(t::BOLD), text(x.tagline()).size(12).color(t::MUTED)].spacing(0)
         ]
         .spacing(10)

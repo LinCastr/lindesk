@@ -40,6 +40,7 @@ pub struct Session {
     pub rtt_us: AtomicU64,
     last_video_us: AtomicU64,
     reconnecting: AtomicBool,
+    pub control_locked: AtomicBool,
     pub stop: AtomicBool,
     start: Instant,
 }
@@ -103,6 +104,7 @@ impl Session {
             rtt_us: AtomicU64::new(0),
             last_video_us: AtomicU64::new(0),
             reconnecting: AtomicBool::new(false),
+            control_locked: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             start: Instant::now(),
         }))
@@ -275,6 +277,7 @@ impl Session {
         audio: Option<Arc<AudioPlayer>>,
         emit: Arc<dyn Fn(ViewerEvent) + Send + Sync>,
         clipboard_sync: bool,
+        on_lock: Arc<dyn Fn(bool) + Send + Sync>,
     ) {
         self.last_video_us.store(self.now_us(), Ordering::Relaxed);
         let clip_last = Arc::new(Mutex::new(if clipboard_sync {
@@ -298,6 +301,7 @@ impl Session {
                 let mut last_req = Instant::now() - Duration::from_secs(1);
                 let (mut seen_ok, mut seen_lost) = (0u32, 0u32);
                 let mut first = true;
+                let mut first_frame = true;
                 while !me.stop.load(Ordering::Relaxed) {
                     if me.reconnecting.load(Ordering::Relaxed) {
                         re = Reassembler::default();
@@ -317,6 +321,9 @@ impl Session {
                             me.last_video_us.store(me.now_us(), Ordering::Relaxed);
                             let out = re.push(shard);
                             if let Some(f) = out.frame {
+                                if std::mem::take(&mut first_frame) {
+                                    log::info!("first video frame reassembled ({} bytes, key={})", f.data.len(), f.key);
+                                }
                                 if let Some(rec) = me.recorder.lock().unwrap().as_mut() {
                                     rec.push(&f.data, f.key);
                                 }
@@ -425,6 +432,11 @@ impl Session {
                             me.stop.store(true, Ordering::Relaxed);
                             emit_rx(ViewerEvent::Closed);
                             break;
+                        }
+                        Msg::ControlLock(locked) => {
+                            if me.control_locked.swap(locked, Ordering::Relaxed) != locked {
+                                on_lock(locked);
+                            }
                         }
                         _ => {}
                     }

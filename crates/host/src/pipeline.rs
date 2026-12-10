@@ -253,7 +253,12 @@ impl Streamer {
             let ev = gstreamer_video::UpstreamForceKeyUnitEvent::builder()
                 .all_headers(true)
                 .build();
-            r.enc.send_event(ev);
+            // Upstream events must enter the encoder through its src pad (sending on the
+            // element itself forwards to sink pads, bypassing the encoder).
+            let sent = r.enc.static_pad("src").is_some_and(|p| p.send_event(ev.clone()));
+            if !sent {
+                let _ = r.pipeline.send_event(ev);
+            }
         }
     }
 

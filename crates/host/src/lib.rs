@@ -1,5 +1,7 @@
 mod audio;
+mod cursor_overlay;
 mod inject;
+mod local_mouse;
 mod net;
 mod pipeline;
 pub mod portal;
@@ -27,6 +29,7 @@ use pipeline::{Settings, Source, Streamer};
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_KBPS: u32 = 2_000;
+const PHYSICAL_MOUSE_LOCK: Duration = Duration::from_secs(3);
 
 
 pub struct Options {
@@ -95,6 +98,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     } else {
         None
     };
+    let local_mouse = opts.input.then(|| local_mouse::Monitor::start(stop.clone()));
+    let overlay = opts.input.then(cursor_overlay::CursorOverlay::start);
 
     emit(HostEvent::Listening { addr: opts.listen.to_string(), encoder: format!("{:?}", streamer.encoder()) });
     let mut trusted: HashSet<[u8; 32]> = opts.trusted.iter().copied().collect();
@@ -114,9 +119,11 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut auth_locked_until: Option<Instant> = None;
     let mut kbps = opts.bitrate;
     let mut calm = 0u32;
+    let mut was_locked = false;
+    let mut cursor_pos: Option<(u16, u16)> = None;
 
     // Ends the current client (if any) and goes back to waiting.
-    let hang_up = |state: &mut State, inj: Option<&mut inject::Injector>, reason: &str, notify_peer: bool| {
+    let hang_up = |state: &mut State, inj: Option<&mut inject::Injector>, was_locked: &mut bool, cursor_pos: &mut Option<(u16, u16)>, reason: &str, notify_peer: bool| {
         if !matches!(state, State::Idle) {
             if notify_peer {
                 for _ in 0..3 {
@@ -131,6 +138,11 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
         if let Some(i) = inj {
             i.release_all();
         }
+        if let Some(ov) = &overlay {
+            ov.hide();
+        }
+        *was_locked = false;
+        *cursor_pos = None;
         *state = State::Idle;
     };
 
@@ -169,12 +181,12 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         for _ in 0..3 {
                             net.send(&Msg::Status(2));
                         }
-                        hang_up(&mut state, injector.as_mut(), "rejected", false);
+                        hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "rejected", false);
                     }
                 }
                 HostCommand::Disconnect => {
                     if matches!(state, State::Active { .. }) {
-                        hang_up(&mut state, injector.as_mut(), "disconnected by host", true);
+                        hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "disconnected by host", true);
                     }
                 }
                 HostCommand::Chat { text } => {
@@ -210,7 +222,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     if let Ok(k) = lindesk_proto::session::from_hex32(&key) {
                         trusted.remove(&k);
                         if net.remote_static() == Some(k) && !matches!(state, State::Idle) {
-                            hang_up(&mut state, injector.as_mut(), "removed from trusted", true);
+                            hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "removed from trusted", true);
                         }
                     }
                 }
@@ -226,11 +238,16 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                 if let Some(i) = injector.as_mut() {
                     i.release_all();
                 }
+                if let Some(ov) = &overlay {
+                    ov.hide();
+                }
+                was_locked = false;
+                cursor_pos = None;
                 state = State::Idle;
             }
             Rx::Msg(msg, from) => match (&mut state, msg) {
                 (_, Msg::Ping(t)) => net.send(&Msg::Pong(t)),
-                (_, Msg::Bye) => hang_up(&mut state, injector.as_mut(), "disconnected", false),
+                (_, Msg::Bye) => hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "disconnected", false),
                 (State::Idle, Msg::Hello { version, name }) => {
                     let Some(key) = net.remote_static() else { continue };
                     if version != VERSION {
@@ -293,7 +310,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                             for _ in 0..3 {
                                 net.send(&Msg::Status(2));
                             }
-                            hang_up(&mut state, injector.as_mut(), "wrong password", false);
+                            hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "wrong password", false);
                         }
                     }
                 }
@@ -323,8 +340,15 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                 }
                 // Input only ever reaches the system from an approved client with input permission.
                 (State::Active { allow_input: true, .. }, Msg::Input { seq, ev }) => {
+                    let locked = local_mouse.as_ref().is_some_and(|m| m.is_locked(PHYSICAL_MOUSE_LOCK));
+                    if let lindesk_proto::InputEvent::MouseAbs { x, y } = ev {
+                        cursor_pos = Some((x, y));
+                        if let Some(ov) = &overlay {
+                            ov.update(x, y, locked);
+                        }
+                    }
                     if let Some(inj) = injector.as_mut() {
-                        inj.apply(seq, ev);
+                        inj.apply(seq, ev, locked);
                     }
                 }
                 (State::Active { allow_clipboard: true, .. }, Msg::Clipboard { seq, part, total, data }) => {
@@ -409,7 +433,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     for _ in 0..3 {
                         net.send(&Msg::Status(2));
                     }
-                    hang_up(&mut state, injector.as_mut(), "no answer", false);
+                    hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "no answer", false);
                 } else if last_ping.elapsed() >= Duration::from_secs(1) {
                     *last_ping = Instant::now();
                     net.send(&Msg::Status(0));
@@ -417,8 +441,23 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             }
             State::Active { allow_clipboard, .. } => {
                 let sync_clip = *allow_clipboard;
+                let locked = local_mouse.as_ref().is_some_and(|m| m.is_locked(PHYSICAL_MOUSE_LOCK));
+                if locked != was_locked {
+                    was_locked = locked;
+                    if locked {
+                        if let Some(inj) = injector.as_mut() {
+                            inj.release_buttons();
+                        }
+                    }
+                    for _ in 0..3 {
+                        net.send(&Msg::ControlLock(locked));
+                    }
+                    if let (Some(ov), Some((x, y))) = (&overlay, cursor_pos) {
+                        ov.update(x, y, locked);
+                    }
+                }
                 if net.idle() > SESSION_TIMEOUT {
-                    hang_up(&mut state, injector.as_mut(), "timed out", false);
+                    hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "timed out", false);
                     file_tx = None;
                     file_rx = None;
                     kbps = opts.bitrate;
@@ -458,7 +497,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
             }
         }
     }
-    hang_up(&mut state, injector.as_mut(), "stopped", true);
+    hang_up(&mut state, injector.as_mut(), &mut was_locked, &mut cursor_pos, "stopped", true);
     Ok(())
 }
 

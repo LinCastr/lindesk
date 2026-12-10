@@ -97,6 +97,7 @@ pub struct App {
     viewer_file_input: String,
     viewer_recording: bool,
     renaming_recent: Option<(usize, String)>,
+    icon: iced::widget::image::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +249,8 @@ impl App {
                 viewer_file_input: String::new(),
                 viewer_recording: false,
                 renaming_recent: None,
+                // Keep a single Handle so iced caches the texture across 250ms ticks.
+                icon: iced::widget::image::Handle::from_bytes(include_bytes!("../../assets/icon.png").as_slice()),
             },
             Task::none(),
         )

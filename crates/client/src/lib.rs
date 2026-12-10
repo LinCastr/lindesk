@@ -91,7 +91,7 @@ pub fn run(
         let decode = Arc::new(Decode::new(opts.decoder, latest, move || {
             f.fetch_add(1, Ordering::Relaxed);
         })?);
-        session.run(decode, None, emit.clone(), false);
+        session.run(decode, None, emit.clone(), false, Arc::new(|_| {}));
         let deadline = std::time::Instant::now() + Duration::from_secs(secs);
         while std::time::Instant::now() < deadline && !session.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
@@ -125,6 +125,7 @@ pub fn run(
         let decode = Decode::new(opts.decoder, l2, move || {
             let _ = proxy.send_event(window::UserEvent::Frame);
         })?;
+        let p3 = p2.clone();
         // Close the window promptly if stopped externally (e.g. GUI Disconnect button).
         let s_quit = s2.clone();
         std::thread::Builder::new().name("quit-watch".into()).spawn(move || {
@@ -153,7 +154,10 @@ pub fn run(
             }
             emit2(ev);
         });
-        s2.run(Arc::new(decode), audio_rx, wrapped, opts.clipboard);
+        let on_lock: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |locked| {
+            let _ = p3.send_event(window::UserEvent::ControlLock(locked));
+        });
+        s2.run(Arc::new(decode), audio_rx, wrapped, opts.clipboard, on_lock);
         Ok(())
     });
     if !closed_emitted.load(Ordering::Relaxed) {

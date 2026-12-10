@@ -67,6 +67,7 @@ pub struct Injector {
     kbd: VirtualDevice,
     ptr: VirtualDevice,
     seen: SeqWindow,
+    last_pos: (u16, u16),
     held_keys: HashSet<u16>,
     held_btns: HashSet<u16>,
 }
@@ -99,27 +100,51 @@ impl Injector {
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X))?
             .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_Y))?
             .build()?;
-        Ok(Self { kbd, ptr, seen: SeqWindow::default(), held_keys: HashSet::new(), held_btns: HashSet::new() })
+        Ok(Self { kbd, ptr, seen: SeqWindow::default(), last_pos: (32768, 32768), held_keys: HashSet::new(), held_btns: HashSet::new() })
+    }
+
+    fn move_uinput(&mut self, x: u16, y: u16) -> std::io::Result<()> {
+        self.ptr.emit(&[
+            Ev::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, x as i32),
+            Ev::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, y as i32),
+        ])
     }
 
     /// `seq` dedups the redundant copies of key/button events.
-    pub fn apply(&mut self, seq: u32, ev: InputEvent) {
+    ///
+    /// Free pointer motion only updates `last_pos` (rendered by the extra overlay
+    /// cursor) so it never steals the host's physical cursor. The kernel pointer
+    /// is positioned right before clicks, drags and wheel scrolls.
+    /// While `locked` is true (physical mouse cooldown), clicks/drags/scrolls are ignored.
+    pub fn apply(&mut self, seq: u32, ev: InputEvent, locked: bool) {
         let reliable = matches!(ev, InputEvent::Button { .. } | InputEvent::Key { .. } | InputEvent::ReleaseAll);
         if reliable && !self.seen.accept(seq) {
             return;
         }
         let r = match ev {
-            InputEvent::MouseAbs { x, y } => self.ptr.emit(&[
-                Ev::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, x as i32),
-                Ev::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, y as i32),
-            ]),
+            InputEvent::MouseAbs { x, y } => {
+                self.last_pos = (x, y);
+                // Only drag the system pointer while a remote button is actively held.
+                if !locked && !self.held_btns.is_empty() {
+                    self.move_uinput(x, y)
+                } else {
+                    Ok(())
+                }
+            }
             InputEvent::Button { code, down } if (BTN_FIRST..=BTN_LAST).contains(&code) => {
                 if down {
+                    if locked {
+                        return;
+                    }
+                    let (x, y) = self.last_pos;
+                    let _ = self.move_uinput(x, y);
                     self.held_btns.insert(code);
+                    self.ptr.emit(&[Ev::new(EventType::KEY.0, code, 1)])
+                } else if self.held_btns.remove(&code) {
+                    self.ptr.emit(&[Ev::new(EventType::KEY.0, code, 0)])
                 } else {
-                    self.held_btns.remove(&code);
+                    Ok(())
                 }
-                self.ptr.emit(&[Ev::new(EventType::KEY.0, code, down as i32)])
             }
             InputEvent::Key { code, state } if (1..=KEY_MAX_KBD).contains(&code) && state <= 2 => {
                 match state {
@@ -130,6 +155,11 @@ impl Injector {
                 self.kbd.emit(&[Ev::new(EventType::KEY.0, code, state as i32)])
             }
             InputEvent::Wheel { dx, dy } => {
+                if locked {
+                    return;
+                }
+                let (x, y) = self.last_pos;
+                let _ = self.move_uinput(x, y);
                 let mut v = Vec::new();
                 if dy != 0 {
                     v.push(Ev::new(EventType::RELATIVE.0, RelativeAxisCode::REL_WHEEL.0, dy as i32));
@@ -147,6 +177,14 @@ impl Injector {
         };
         if let Err(e) = r {
             log::warn!("inject: {e}");
+        }
+    }
+
+    /// Releases any held mouse buttons (used when the physical user takes over).
+    pub fn release_buttons(&mut self) {
+        let btns: Vec<u16> = self.held_btns.drain().collect();
+        for c in btns {
+            let _ = self.ptr.emit(&[Ev::new(EventType::KEY.0, c, 0)]);
         }
     }
 

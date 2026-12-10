@@ -433,21 +433,26 @@ const REORDER_WINDOW: u32 = 6;
 /// * incomplete frames are only abandoned by newer *incomplete* frames once
 ///   they fall more than [`REORDER_WINDOW`] behind, so packet reordering
 ///   across consecutive frames does not trigger a loss cascade;
-/// * after an unrecoverable loss, delta frames are withheld until the next
-///   keyframe, because H.264 P-frames reference the lost data.
+/// * until the first keyframe arrives, delta frames are withheld (the decoder
+///   cannot start without one); after that, a loss only requests a keyframe
+///   and later deltas keep flowing. A brief smear beats a frozen or black
+///   screen when big keyframes struggle to cross a lossy link.
 pub struct Reassembler {
     partial: HashMap<u32, Partial>,
     /// Highest frame already completed or abandoned; older shards are ignored.
     floor: Option<u32>,
     newest_done: Option<u32>,
+    /// A keyframe is wanted (start of stream or after a loss).
     waiting_key: bool,
+    /// At least one keyframe was delivered, so the decoder can follow deltas.
+    synced: bool,
     pub ok: u32,
     pub lost: u32,
 }
 
 impl Default for Reassembler {
     fn default() -> Self {
-        Self { partial: HashMap::new(), floor: None, newest_done: None, waiting_key: true, ok: 0, lost: 0 }
+        Self { partial: HashMap::new(), floor: None, newest_done: None, waiting_key: true, synced: false, ok: 0, lost: 0 }
     }
 }
 
@@ -496,9 +501,14 @@ impl Reassembler {
         }
         if p.key {
             self.waiting_key = false;
+            self.synced = true;
         }
         if self.waiting_key {
             out.need_keyframe = true;
+        }
+        if !self.synced {
+            // Count it, so the host's rate control sees that nothing is shown.
+            self.lost += 1;
             return out;
         }
         let key = p.key;
@@ -604,10 +614,23 @@ mod tests {
         feed(&mut r, 1, false, &au, 150, &[0, 1]); // 2 lost > 1 parity
         let out = feed(&mut r, 2, false, &au, 150, &[]);
         assert!(out.iter().any(|p| p.need_keyframe));
-        assert!(out.iter().all(|p| p.frame.is_none()), "delta after loss must be withheld");
+        assert!(out.iter().any(|p| p.frame.is_some()), "delta after loss keeps flowing once synced");
         let out = feed(&mut r, 3, true, &au, 150, &[]);
-        assert!(out.iter().any(|p| p.frame.is_some()), "keyframe resumes");
+        assert!(out.iter().any(|p| p.frame.is_some()));
+        assert!(out.iter().all(|p| !p.need_keyframe), "keyframe clears the request");
         assert!(r.lost >= 1);
+    }
+
+    #[test]
+    fn deltas_before_first_keyframe_are_withheld_and_counted() {
+        let mut r = Reassembler::default();
+        let au = vec![1u8; 3000];
+        let out = feed(&mut r, 0, false, &au, 150, &[]);
+        assert!(out.iter().all(|p| p.frame.is_none()));
+        assert!(out.iter().any(|p| p.need_keyframe));
+        assert_eq!((r.ok, r.lost), (0, 1));
+        let out = feed(&mut r, 1, true, &au, 150, &[]);
+        assert!(out.iter().any(|p| p.frame.is_some()));
     }
 
     #[test]

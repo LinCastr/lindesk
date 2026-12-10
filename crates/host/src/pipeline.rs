@@ -35,7 +35,6 @@ pub enum Source {
 pub struct Settings {
     pub encoder: Encoder,
     pub fps: u32,
-    pub kbps: u32,
 }
 
 fn has(factory: &str) -> bool {
@@ -87,26 +86,40 @@ fn source_desc(src: &Source, fps: u32) -> Result<String> {
 /// Encoder segment. Low-latency settings: no B-frames, one reference frame,
 /// CBR so a keyframe cannot blow the bitrate budget by much, and a long GOP
 /// because keyframes are requested on demand after packet loss.
+///
+/// The VBV/CPB buffer is capped at [`VBV_MS`] of bitrate, which bounds the size
+/// of a keyframe: an unbounded IDR (hundreds of KB) overflows VPN/router queues
+/// and never arrives whole.
 fn encoder_desc(enc: Encoder, fps: u32, kbps: u32) -> String {
     let gop = fps * 4;
+    let vbv = vbv_kbits(kbps);
     match enc {
         Encoder::Va => format!(
             "vapostproc ! video/x-raw(memory:VAMemory),format=NV12 ! \
-             vah264enc name=enc rate-control=cbr bitrate={kbps} target-usage=7 \
+             vah264enc name=enc rate-control=cbr bitrate={kbps} cpb-size={vbv} target-usage=7 \
              b-frames=0 ref-frames=1 key-int-max={gop} aud=false"
         ),
+        // nvh264enc takes BGRx/RGBx itself (colour conversion on the GPU), so
+        // videoconvert only does work for formats it cannot take.
         Encoder::Nv => format!(
-            "videoconvert ! video/x-raw,format=NV12 ! \
-             nvh264enc name=enc rc-mode=cbr bitrate={kbps} preset=low-latency-hq \
+            "videoconvert n-threads=0 ! \
+             nvh264enc name=enc rc-mode=cbr bitrate={kbps} vbv-buffer-size={vbv} preset=low-latency-hq \
              zerolatency=true bframes=0 gop-size={gop} repeat-sequence-header=true"
         ),
         Encoder::X264 => format!(
-            "videoconvert ! video/x-raw,format=I420 ! \
+            "videoconvert n-threads=0 ! video/x-raw,format=I420 ! \
              x264enc name=enc tune=zerolatency speed-preset=ultrafast bitrate={kbps} \
-             key-int-max={gop} bframes=0 sliced-threads=true"
+             vbv-buf-capacity={VBV_MS} key-int-max={gop} bframes=0 sliced-threads=true"
         ),
         Encoder::Auto => unreachable!(),
     }
+}
+
+/// Rate-control buffer, in milliseconds of bitrate. Also the largest keyframe.
+const VBV_MS: u32 = 100;
+
+fn vbv_kbits(kbps: u32) -> u32 {
+    (kbps * VBV_MS / 1000).max(100)
 }
 
 pub struct Streamer {
@@ -143,7 +156,8 @@ impl Streamer {
         *self.enc_kind.lock().unwrap()
     }
 
-    pub fn start(&self) -> Result<()> {
+    /// Starts encoding at `kbps` (ignored if already running).
+    pub fn start(&self, kbps: u32) -> Result<()> {
         let mut slot = self.running.lock().unwrap();
         if slot.is_some() {
             return Ok(());
@@ -154,7 +168,7 @@ impl Streamer {
         }
         let mut last_err = None;
         for enc_kind in candidates {
-            match self.try_start_with(enc_kind) {
+            match self.try_start_with(enc_kind, kbps) {
                 Ok(running) => {
                     *self.enc_kind.lock().unwrap() = enc_kind;
                     log::info!("streaming started ({enc_kind:?})");
@@ -170,13 +184,13 @@ impl Streamer {
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("cannot start streaming")))
     }
 
-    fn try_start_with(&self, enc_kind: Encoder) -> Result<Running> {
+    fn try_start_with(&self, enc_kind: Encoder, kbps: u32) -> Result<Running> {
         let desc = format!(
             "{} ! {} ! h264parse config-interval=-1 ! \
              video/x-h264,stream-format=byte-stream,alignment=au ! \
              appsink name=out sync=false max-buffers=2 drop=true emit-signals=false",
             source_desc(&self.src, self.set.fps)?,
-            encoder_desc(enc_kind, self.set.fps, self.set.kbps),
+            encoder_desc(enc_kind, self.set.fps, kbps),
         );
         log::debug!("pipeline: {desc}");
         let pipeline = gst::parse::launch(&desc)
@@ -269,6 +283,12 @@ impl Streamer {
     pub fn set_bitrate(&self, kbps: u32) {
         if let Some(r) = self.running.lock().unwrap().as_ref() {
             r.enc.set_property("bitrate", kbps);
+            // Keep the keyframe bound in step with the bitrate (x264 uses ms, unchanged).
+            for prop in ["vbv-buffer-size", "cpb-size"] {
+                if r.enc.find_property(prop).is_some() {
+                    r.enc.set_property(prop, vbv_kbits(kbps));
+                }
+            }
         }
     }
 }

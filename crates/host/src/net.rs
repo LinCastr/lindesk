@@ -144,13 +144,14 @@ impl Net {
 
     pub fn send_all(&self, msgs: &[Msg]) {
         use std::sync::atomic::Ordering;
-        // Spread large bursts (keyframes / big frames) at ~2x the current bitrate,
-        // capped at 16 ms total per frame so VPN/router UDP queues never overflow.
+        // Spread large bursts (keyframes / big frames) at ~2x the current bitrate so
+        // VPN/router UDP queues do not overflow. The encoder bounds keyframes to
+        // ~100 ms of bitrate, so a frame takes at most ~50 ms; the cap is a safety net.
         let n = msgs.len();
         let pause = if n > 4 {
             let kbps = self.pace_kbps.load(Ordering::Relaxed).max(800) as u64;
             // ~1200 bytes/datagram = 9.6 kbit; at 2x bitrate -> 4800 / kbps ms per packet.
-            let total_us = ((n as u64 * 4_800_000) / kbps).min(16_000);
+            let total_us = ((n as u64 * 4_800_000) / kbps).min(100_000);
             let batches = (n / 2).max(1) as u64;
             Duration::from_micros((total_us / batches).max(100))
         } else {

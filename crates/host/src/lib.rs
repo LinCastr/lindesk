@@ -85,7 +85,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let streamer = Streamer::new(
         net.clone(),
         source,
-        Settings { encoder: opts.encoder, fps: opts.fps, kbps: opts.bitrate },
+        Settings { encoder: opts.encoder, fps: opts.fps },
     )?;
     let audio = audio::AudioStreamer::new(net.clone(), opts.source == "test");
     let mut injector = if opts.input {
@@ -161,7 +161,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                                 trusted.insert(key);
                                 emit(HostEvent::Trusted { key: key_hex(&key), name: name.clone() });
                             }
-                            activate(&net, &streamer, &emit, name.clone(), &key);
+                            kbps = activate(&net, &streamer, &emit, name.clone(), &key, opts.bitrate);
+                            calm = 0;
                             if opts.audio && allow_audio {
                                 if let Err(e) = audio.start() {
                                     log::warn!("audio unavailable: {e:#}");
@@ -263,7 +264,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     }
                     let name = if name.trim().is_empty() { from.ip().to_string() } else { name };
                     if opts.accept_all || trusted.contains(&key) {
-                        activate(&net, &streamer, &emit, name.clone(), &key);
+                        kbps = activate(&net, &streamer, &emit, name.clone(), &key, opts.bitrate);
+                            calm = 0;
                         if opts.audio {
                             if let Err(e) = audio.start() {
                                 log::warn!("audio unavailable: {e:#}");
@@ -293,7 +295,8 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                             auth_failures = 0;
                             let name = name.clone();
                             if let Some(key) = net.remote_static() {
-                                activate(&net, &streamer, &emit, name.clone(), &key);
+                                kbps = activate(&net, &streamer, &emit, name.clone(), &key, opts.bitrate);
+                            calm = 0;
                                 if opts.audio {
                                     if let Err(e) = audio.start() {
                                         log::warn!("audio unavailable: {e:#}");
@@ -337,12 +340,12 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                         log::info!("loss {frames_lost}/{}: bitrate -> {kbps} kbit/s", frames_ok + frames_lost);
                     } else if frames_ok > 0 {
                         calm += 1;
-                        if calm >= 5 {
+                        if calm >= 2 {
                             calm = 0;
                             let f = net.fec_permille.load(Ordering::Relaxed);
                             net.fec_permille.store(f.saturating_sub(50).max(net::DEFAULT_FEC), Ordering::Relaxed);
                             if kbps < opts.bitrate {
-                                kbps = (kbps * 108 / 100).min(opts.bitrate);
+                                kbps = (kbps * 115 / 100).min(opts.bitrate);
                                 net.pace_kbps.store(kbps, Ordering::Relaxed);
                                 streamer.set_bitrate(kbps);
                             }
@@ -512,11 +515,29 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     Ok(())
 }
 
-fn activate(net: &Net, streamer: &Streamer, emit: &impl Fn(HostEvent), name: String, key: &[u8; 32]) {
+/// Bitrate a new session starts at. Only a LAN can be trusted with the full
+/// configured rate from the first frame; over a VPN or the internet the link is
+/// usually slower, and AIMD climbs from here when it stays clean.
+const REMOTE_START_KBPS: u32 = 8_000;
+
+fn start_kbps(peer: Option<SocketAddr>, max: u32) -> u32 {
+    let lan = peer.is_some_and(|a| match a.ip() {
+        std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    });
+    if lan { max } else { max.min(REMOTE_START_KBPS) }
+}
+
+/// Approves the client and starts streaming; returns the starting bitrate.
+fn activate(net: &Net, streamer: &Streamer, emit: &impl Fn(HostEvent), name: String, key: &[u8; 32], max_kbps: u32) -> u32 {
     for _ in 0..3 {
         net.send(&Msg::Status(1));
     }
-    if let Err(e) = streamer.start() {
+    let kbps = start_kbps(net.peer(), max_kbps);
+    log::info!("session start: peer {:?}, {kbps} kbit/s", net.peer());
+    net.pace_kbps.store(kbps, Ordering::Relaxed);
+    net.fec_permille.store(net::DEFAULT_FEC, Ordering::Relaxed);
+    if let Err(e) = streamer.start(kbps) {
         emit(HostEvent::Error { message: format!("cannot start streaming: {e:#}") });
     }
     streamer.force_keyframe();
@@ -526,4 +547,20 @@ fn activate(net: &Net, streamer: &Streamer, emit: &impl Fn(HostEvent), name: Str
         fingerprint: fingerprint(key),
         verification: net.verification(),
     });
+    kbps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_bitrate_depends_on_route() {
+        let at = |s: &str| Some(s.parse::<SocketAddr>().unwrap());
+        assert_eq!(start_kbps(at("192.168.0.5:1"), 40_000), 40_000);
+        assert_eq!(start_kbps(at("127.0.0.1:1"), 40_000), 40_000);
+        assert_eq!(start_kbps(at("26.78.43.175:1"), 40_000), REMOTE_START_KBPS); // Radmin
+        assert_eq!(start_kbps(at("100.64.1.2:1"), 40_000), REMOTE_START_KBPS); // Tailscale
+        assert_eq!(start_kbps(at("26.1.1.1:1"), 6_000), 6_000);
+    }
 }

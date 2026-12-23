@@ -70,11 +70,15 @@ fn watch_loop(base: Instant, last_move_ms: Arc<AtomicU64>, stop: Arc<AtomicBool>
     let mut devs = open_pointers();
     if devs.is_empty() {
         log::info!("local mouse monitor: no readable physical pointer devices found");
-        return;
     }
     log::info!("local mouse monitor: watching {} physical pointer device(s)", devs.len());
 
     while !stop.load(Ordering::Relaxed) {
+        if devs.is_empty() {
+            std::thread::sleep(Duration::from_secs(1));
+            devs = open_pointers();
+            continue;
+        }
         let mut fds: Vec<libc::pollfd> = devs
             .iter()
             .map(|d| libc::pollfd { fd: d.as_raw_fd(), events: libc::POLLIN, revents: 0 })
@@ -82,6 +86,11 @@ fn watch_loop(base: Instant, last_move_ms: Arc<AtomicU64>, stop: Arc<AtomicBool>
         // SAFETY: `fds` is a valid slice of pollfd structs for the duration of the call.
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 100) };
         if rc <= 0 {
+            continue;
+        }
+        // An unplugged device reports HUP/ERR forever and would spin this loop: reopen the rest.
+        if fds.iter().any(|p| p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0) {
+            devs.clear();
             continue;
         }
         let mut moved = false;

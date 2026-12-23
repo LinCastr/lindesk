@@ -186,7 +186,7 @@ fn make_shm_buffer(shm: &wl_shm::WlShm, qh: &QueueHandle<State>, pixels: &[u8]) 
 }
 
 /// Renders a 36x36 premultiplied ARGB8888 cursor icon.
-/// Normal: bright cyan pointer with dark outline.
+/// Normal: blue pointer with dark outline.
 /// Locked: dimmed pointer with a red padlock/prohibition badge at bottom-right.
 fn render_cursor(locked: bool) -> Vec<u8> {
     let mut buf = vec![0u8; BYTES];
@@ -204,7 +204,7 @@ fn render_cursor(locked: bool) -> Vec<u8> {
     };
 
     // Simple crisp arrow polygon (tip at 1,1; height ~20px).
-    let (fill_r, fill_g, fill_b) = if locked { (180, 190, 205) } else { (34, 211, 238) };
+    let (fill_r, fill_g, fill_b) = if locked { (180, 190, 205) } else { (37, 99, 235) };
     for y in 0..22i32 {
         let max_x = if y < 14 {
             y
@@ -275,6 +275,7 @@ fn run_overlay(rx: Receiver<Cmd>) -> anyhow::Result<()> {
 
     let buf_normal = make_shm_buffer(&shm, &qh, &render_cursor(false))?;
     let buf_locked = make_shm_buffer(&shm, &qh, &render_cursor(true))?;
+    let buf_hidden = make_shm_buffer(&shm, &qh, &[0u8; BYTES])?;
 
     let surface = compositor.create_surface(&qh, ());
     // Empty input region makes the overlay 100% click-through.
@@ -313,7 +314,14 @@ fn run_overlay(rx: Receiver<Cmd>) -> anyhow::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let _ = queue.dispatch_pending(&mut state);
+        // Non-blocking read, so compositor errors and `closed` are noticed.
+        if let Some(guard) = queue.prepare_read() {
+            let _ = guard.read(); // WouldBlock when idle; real errors surface in dispatch
+        }
+        queue.dispatch_pending(&mut state)?;
+        if let Some(e) = conn.protocol_error() {
+            anyhow::bail!("wayland protocol error: {e}");
+        }
         if let Some(mut c) = cmd {
             // Drain queued moves so we always jump straight to the newest position.
             while let Ok(next) = rx.try_recv() {
@@ -326,7 +334,10 @@ fn run_overlay(rx: Receiver<Cmd>) -> anyhow::Result<()> {
                 Cmd::Stop => break,
                 Cmd::Hide => {
                     if visible {
-                        surface.attach(None, 0, 0);
+                        // A null buffer would unmap the layer surface, which then needs a new
+                        // configure before it can be shown again; a transparent one does not.
+                        surface.attach(Some(&buf_hidden), 0, 0);
+                        surface.damage_buffer(0, 0, SIZE as i32, SIZE as i32);
                         surface.commit();
                         let _ = conn.flush();
                         visible = false;
@@ -364,6 +375,30 @@ fn run_overlay(rx: Receiver<Cmd>) -> anyhow::Result<()> {
     surface.destroy();
     buf_normal.destroy();
     buf_locked.destroy();
+    buf_hidden.destroy();
     let _ = conn.flush();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a compositor with layer-shell; run it inside a headless one.
+    #[test]
+    #[ignore]
+    fn cursor_comes_back_after_hide() {
+        let (tx, rx) = mpsc::channel();
+        let overlay = std::thread::spawn(move || run_overlay(rx));
+        let step = |cmd| {
+            let _ = tx.send(cmd);
+            std::thread::sleep(Duration::from_millis(1500));
+        };
+        step(Cmd::Update { x: 20000, y: 20000, locked: false });
+        step(Cmd::Hide);
+        step(Cmd::Update { x: 40000, y: 40000, locked: false });
+        assert!(!overlay.is_finished(), "overlay died: {:?}", overlay.join());
+        step(Cmd::Stop);
+        overlay.join().unwrap().unwrap();
+    }
 }

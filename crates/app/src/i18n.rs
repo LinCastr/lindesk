@@ -150,8 +150,8 @@ impl Tx {
     pub fn quality(self) -> (&'static str, &'static str) { (self.p("Qualidade", "Quality"), self.p("Reduza se a conexão estiver lenta ou instável.", "Lower it if the connection is slow or unstable.")) }
     pub fn quality_name(self, q: Quality) -> &'static str {
         match q {
-            Quality::Balanced => self.p("Equilibrada · 60 fps, até 20 Mbps", "Balanced · 60 fps, up to 20 Mbps"),
-            Quality::HighQuality => self.p("Alta qualidade · 60 fps, até 40 Mbps", "High quality · 60 fps, up to 40 Mbps"),
+            Quality::Balanced => self.p("Equilibrada · 60 fps, até 30 Mbps", "Balanced · 60 fps, up to 30 Mbps"),
+            Quality::HighQuality => self.p("Alta qualidade · 60 fps, até 60 Mbps", "High quality · 60 fps, up to 60 Mbps"),
             Quality::LowBandwidth => self.p("Pouca banda · 30 fps, até 6 Mbps", "Low bandwidth · 30 fps, up to 6 Mbps"),
         }
     }

@@ -28,7 +28,7 @@ use net::{Net, Rx};
 use pipeline::{Settings, Source, Streamer};
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
-const MIN_KBPS: u32 = 800;
+const MIN_KBPS: u32 = 3_000;
 const PHYSICAL_MOUSE_LOCK: Duration = Duration::from_secs(3);
 const KEYFRAME_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -122,6 +122,7 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
     let mut kbps = opts.bitrate;
     net.pace_kbps.store(kbps, Ordering::Relaxed);
     let mut calm = 0u32;
+    let mut lossy_reports = 0u32;
     let mut was_locked = false;
     let mut cursor_pos: Option<(u16, u16)> = None;
 
@@ -329,16 +330,22 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
                     }
                 }
                 (State::Active { .. }, Msg::Stats { frames_ok, frames_lost }) => {
-                    // AIMD: cut hard on loss, creep back up when clean.
                     if frames_lost > 0 {
-                        kbps = (kbps * 7 / 10).max(MIN_KBPS);
-                        calm = 0;
                         let f = net.fec_permille.load(Ordering::Relaxed);
                         net.fec_permille.store((f + 100).min(500), Ordering::Relaxed);
+                    }
+                    // Cut only on real congestion: VPNs lose the odd burst at any bitrate,
+                    // and reacting to each one would pin the picture at the lowest quality.
+                    let loss = loss_percent(frames_ok, frames_lost);
+                    lossy_reports = if loss > CONGESTED_PERCENT { lossy_reports + 1 } else { 0 };
+                    if loss > SEVERE_PERCENT || lossy_reports >= 2 {
+                        lossy_reports = 0;
+                        kbps = (kbps * 7 / 10).max(MIN_KBPS).min(opts.bitrate);
+                        calm = 0;
                         net.pace_kbps.store(kbps, Ordering::Relaxed);
                         streamer.set_bitrate(kbps);
                         log::info!("loss {frames_lost}/{}: bitrate -> {kbps} kbit/s", frames_ok + frames_lost);
-                    } else if frames_ok > 0 {
+                    } else if frames_ok > 0 && loss <= CLEAN_PERCENT {
                         calm += 1;
                         if calm >= 2 {
                             calm = 0;
@@ -518,7 +525,17 @@ pub fn run(opts: Options, stop: Arc<AtomicBool>, commands: Receiver<HostCommand>
 /// Bitrate a new session starts at. Only a LAN can be trusted with the full
 /// configured rate from the first frame; over a VPN or the internet the link is
 /// usually slower, and AIMD climbs from here when it stays clean.
-const REMOTE_START_KBPS: u32 = 8_000;
+const REMOTE_START_KBPS: u32 = 12_000;
+
+/// Percentage of frames lost in one report (1 s). Above SEVERE, or above CONGESTED twice
+/// in a row, the bitrate is cut; up to CLEAN it can grow; in between it holds.
+const SEVERE_PERCENT: u32 = 30;
+const CONGESTED_PERCENT: u32 = 10;
+const CLEAN_PERCENT: u32 = 3;
+
+fn loss_percent(ok: u32, lost: u32) -> u32 {
+    (lost as u64 * 100 / (ok as u64 + lost as u64).max(1)) as u32
+}
 
 fn start_kbps(peer: Option<SocketAddr>, max: u32) -> u32 {
     let lan = peer.is_some_and(|a| match a.ip() {
@@ -555,11 +572,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn odd_burst_is_not_congestion() {
+        assert_eq!(loss_percent(0, 0), 0);
+        assert!(loss_percent(59, 1) <= CLEAN_PERCENT);
+        assert!((CLEAN_PERCENT + 1..=CONGESTED_PERCENT).contains(&loss_percent(56, 4)));
+        assert!(loss_percent(45, 15) > CONGESTED_PERCENT);
+        assert!(loss_percent(0, 3) > SEVERE_PERCENT);
+    }
+
+    #[test]
     fn start_bitrate_depends_on_route() {
         let at = |s: &str| Some(s.parse::<SocketAddr>().unwrap());
         assert_eq!(start_kbps(at("192.168.0.5:1"), 40_000), 40_000);
         assert_eq!(start_kbps(at("127.0.0.1:1"), 40_000), 40_000);
-        assert_eq!(start_kbps(at("26.78.43.175:1"), 40_000), REMOTE_START_KBPS); // Radmin
+        assert_eq!(start_kbps(at("26.1.2.3:1"), 40_000), REMOTE_START_KBPS); // Radmin
         assert_eq!(start_kbps(at("100.64.1.2:1"), 40_000), REMOTE_START_KBPS); // Tailscale
         assert_eq!(start_kbps(at("26.1.1.1:1"), 6_000), 6_000);
     }

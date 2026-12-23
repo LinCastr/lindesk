@@ -168,8 +168,10 @@ impl Decode {
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no usable H.264 decoder ({want:?})")))
     }
 
-    pub fn push(&self, data: Vec<u8>) {
+    /// Returns true when a fresh decoder took over and needs a keyframe to start from.
+    pub fn push(&self, data: Vec<u8>) -> bool {
         let mut r = self.inner.lock().unwrap();
+        let mut switched = false;
         // If a hardware decoder errors out or produces nothing after 30 frames in Auto mode,
         // transparently switch to software decoding instead of leaving a black window.
         let need_fallback = self.want == Decoder::Auto
@@ -180,9 +182,11 @@ impl Decode {
             log::warn!("hardware decoder {} failed or produced no frames; falling back to avdec_h264", r.dec_name);
             if let Ok(sw) = build_running("avdec_h264", self.latest.clone(), self.on_frame.clone()) {
                 *r = sw;
+                switched = true;
             }
         }
         r.pushed += 1;
         let _ = r.src.push_buffer(gst::Buffer::from_slice(data));
+        switched
     }
 }

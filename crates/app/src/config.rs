@@ -18,8 +18,8 @@ impl Quality {
     /// (fps, max kbit/s)
     pub fn params(self) -> (u32, u32) {
         match self {
-            Quality::Balanced => (60, 20_000),
-            Quality::HighQuality => (60, 40_000),
+            Quality::Balanced => (60, 30_000),
+            Quality::HighQuality => (60, 60_000),
             Quality::LowBandwidth => (30, 6_000),
         }
     }

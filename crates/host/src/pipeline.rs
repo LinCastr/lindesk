@@ -6,6 +6,7 @@
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use gstreamer as gst;
@@ -122,6 +123,77 @@ fn vbv_kbits(kbps: u32) -> u32 {
     (kbps * VBV_MS / 1000).max(100)
 }
 
+const REPEAT_THREAD: &str = "repeat-frame";
+
+/// Last picture that went to the encoder.
+struct LastFrame {
+    buf: gst::Buffer,
+    at: Instant,
+    repeated: bool,
+}
+
+/// Compositors only send frames when something changes. This feeds the last one again
+/// whenever the source falls behind, so the rate stays at `fps`: a still picture keeps
+/// getting sharper and a lost frame is noticed at once. It also tells the encoder that
+/// rate: captures announce a variable or wrong one, and the encoder divides the bitrate
+/// by it, so frames would come out many times too big.
+fn steady_rate(enc: &gst::Element, fps: u32, alive: Arc<AtomicBool>) -> Result<()> {
+    let pad = enc.static_pad("sink").context("encoder sink pad")?;
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        if let Some(gst::PadProbeData::Event(ev)) = &mut info.data {
+            if let gst::EventView::Caps(c) = ev.view() {
+                let mut caps = c.caps_owned();
+                caps.make_mut().set("framerate", gst::Fraction::new(fps as i32, 1));
+                *ev = gst::event::Caps::new(&caps);
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+    let last: Arc<Mutex<Option<LastFrame>>> = Arc::default();
+    let slot = last.clone();
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        let Some(gst::PadProbeData::Buffer(b)) = &info.data else { return gst::PadProbeReturn::Ok };
+        let mut last = slot.lock().unwrap();
+        if std::thread::current().name() == Some(REPEAT_THREAD) {
+            // A real frame got in first: repeating the older one now would step back in time.
+            let current = last.as_ref().is_some_and(|l| b.iter_meta::<gst::ParentBufferMeta>().any(|m| m.parent().as_ptr() == l.buf.as_ptr()));
+            return if current { gst::PadProbeReturn::Ok } else { gst::PadProbeReturn::Drop };
+        }
+        *last = Some(LastFrame { buf: b.clone(), at: Instant::now(), repeated: false });
+        gst::PadProbeReturn::Ok
+    });
+    let enc = enc.clone();
+    let interval = Duration::from_secs(1) / fps.max(1);
+    std::thread::Builder::new().name(REPEAT_THREAD.into()).spawn(move || {
+        while alive.load(Ordering::Relaxed) {
+            // Leave a real frame some slack to arrive before repeating the previous one.
+            let due = last.lock().unwrap().as_ref().map(|l| l.at + if l.repeated { interval } else { interval * 3 / 2 });
+            let wait = due.map_or(interval, |d| d.saturating_duration_since(Instant::now()));
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+                continue; // a real frame may have arrived meanwhile
+            }
+            let copy = {
+                let mut l = last.lock().unwrap();
+                let Some(l) = l.as_mut() else { continue };
+                l.at += interval.max(l.at.elapsed().saturating_sub(interval));
+                l.repeated = true;
+                let mut copy = l.buf.copy();
+                let b = copy.make_mut();
+                b.set_pts(enc.current_running_time());
+                b.set_dts(gst::ClockTime::NONE);
+                // Keeps the original out of its pool while the encoder reads the shared memory.
+                gst::ParentBufferMeta::add(b, &l.buf);
+                copy
+            };
+            if let Err(e) = pad.chain(copy) {
+                log::debug!("repeat frame: {e}");
+            }
+        }
+    })?;
+    Ok(())
+}
+
 pub struct Streamer {
     net: Arc<Net>,
     src: Source,
@@ -185,9 +257,12 @@ impl Streamer {
     }
 
     fn try_start_with(&self, enc_kind: Encoder, kbps: u32) -> Result<Running> {
+        // The queue gives sending its own thread: packets are paced over much of a frame
+        // interval, and doing that on the encoder's thread halves the frame rate.
         let desc = format!(
             "{} ! {} ! h264parse config-interval=-1 ! \
              video/x-h264,stream-format=byte-stream,alignment=au ! \
+             queue max-size-buffers=3 max-size-bytes=0 max-size-time=0 ! \
              appsink name=out sync=false max-buffers=2 drop=true emit-signals=false",
             source_desc(&self.src, self.set.fps)?,
             encoder_desc(enc_kind, self.set.fps, kbps),
@@ -249,6 +324,8 @@ impl Streamer {
             }
         })?;
 
+        // Before starting, so it sees the first caps event.
+        steady_rate(&enc, self.set.fps, alive.clone())?;
         if let Err(e) = pipeline.set_state(gst::State::Playing) {
             alive.store(false, Ordering::Relaxed);
             let _ = pipeline.set_state(gst::State::Null);

@@ -332,7 +332,9 @@ impl Session {
                                 if let Some(rec) = me.recorder.lock().unwrap().as_mut() {
                                     rec.push(&f.data, f.key);
                                 }
-                                decode.push(f.data);
+                                if decode.push(f.data) {
+                                    me.send(&Msg::RequestKeyframe);
+                                }
                             }
                             if out.need_keyframe && last_req.elapsed() > Duration::from_millis(800) {
                                 last_req = Instant::now();

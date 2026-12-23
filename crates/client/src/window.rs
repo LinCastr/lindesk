@@ -57,6 +57,11 @@ struct App {
     control_locked: bool,
 }
 
+/// Linux evdev code of a key. winit already subtracts the xkb offset of 8.
+fn evdev_code(key: PhysicalKey) -> Option<u16> {
+    key.to_scancode().and_then(|c| u16::try_from(c).ok())
+}
+
 /// Destination rectangle of the picture inside the window (aspect preserved).
 fn layout(win: (u32, u32), pic: (usize, usize), original_size: bool) -> (u32, u32, u32, u32) {
     let (ww, wh) = (win.0 as u64, win.1 as u64);
@@ -361,14 +366,13 @@ impl ApplicationHandler<UserEvent> for App {
                 if self.input_paused {
                     return;
                 }
-                // xkb keycodes are evdev codes + 8.
-                let Some(code) = event.physical_key.to_scancode().and_then(|s| s.checked_sub(8)) else { return };
+                let Some(code) = evdev_code(event.physical_key) else { return };
                 let state = match (event.state, event.repeat) {
                     (ElementState::Released, _) => 0,
                     (ElementState::Pressed, false) => 1,
                     (ElementState::Pressed, true) => 2,
                 };
-                self.session.input(InputEvent::Key { code: code as u16, state });
+                self.session.input(InputEvent::Key { code, state });
             }
             _ => {}
         }
@@ -434,7 +438,18 @@ fn draw_lock_badge(buf: &mut [u32], width: usize, height: usize, cx: i32, cy: i3
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, scale_bilinear};
+    use super::{EV_KEY_LEFTCTRL, evdev_code, layout, scale_bilinear};
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    #[test]
+    fn keys_map_to_evdev_codes() {
+        let code = |k| evdev_code(PhysicalKey::Code(k));
+        assert_eq!(code(KeyCode::Escape), Some(1));
+        assert_eq!(code(KeyCode::Enter), Some(28));
+        assert_eq!(code(KeyCode::ControlLeft), Some(EV_KEY_LEFTCTRL));
+        assert_eq!(code(KeyCode::KeyA), Some(30));
+        assert_eq!(code(KeyCode::ArrowUp), Some(103));
+    }
 
     #[test]
     fn bilinear_preserves_solid_and_interpolates_gradient() {
